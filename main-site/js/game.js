@@ -350,6 +350,8 @@ export function initGame() {
   document.addEventListener("keydown", (e) => {
     if (e.altKey || e.ctrlKey || e.metaKey || document.body.classList.contains("modal-open")) return;
     if (e.target.closest?.("input, textarea")) return;
+    // Party mode covers this run; js/party.js has the keys then.
+    if ($("gameCard").classList.contains("party-on")) return;
     const n = Number(e.key);
     if (n >= 1 && n <= 4 && !$("play").classList.contains("hidden")) choose(n - 1);
   });

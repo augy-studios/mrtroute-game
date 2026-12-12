@@ -612,3 +612,112 @@ body {
   .update-notice-inner { flex-wrap: wrap; }
   .update-notice p { flex-basis: 100%; }
 }
+
+/* Party mode. The game card swaps its solo panels for the party's. */
+.game.party-on > .panel:not(.party-panel) { display: none !important; }
+.game:not(.party-on) > .party-panel { display: none !important; }
+
+.party-body {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.card .party-status {
+  min-height: 0;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+.card .party-status:empty { display: none; }
+.card .party-status[data-tone="error"] { color: var(--error); }
+.card .party-status[data-tone="warn"] { color: var(--warn); }
+.party-title {
+  font-size: 1.5rem;
+  color: var(--brand-ink);
+}
+.card .party-lead { color: var(--muted); }
+.card .party-empty { color: var(--muted); font-size: 0.9rem; }
+
+/* Centred, with its white quiet zone, so a phone aimed at the middle of the
+   screen finds it. White in dark mode too: scanners want dark on light. */
+.party-qr {
+  width: min(260px, 70vw);
+  aspect-ratio: 1;
+  margin: 0 auto;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #fff;
+}
+.party-qr svg { display: block; width: 100%; height: 100%; }
+.card .party-code {
+  font-size: 2.6rem;
+  letter-spacing: 0.25em;
+  padding-left: 0.25em; /* balances the trailing letter spacing */
+  color: var(--brand-ink);
+  line-height: 1.1;
+}
+.card .party-link {
+  font-size: 0.9rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.card .party-joinbar {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.party-joinbar strong { color: var(--brand-ink); font-weight: normal; letter-spacing: 0.08em; }
+
+.countdown {
+  min-width: 3.2em;
+  color: var(--brand-ink);
+  font-variant-numeric: tabular-nums;
+}
+.option .count {
+  flex-shrink: 0;
+  font-size: 0.8rem;
+  color: var(--muted-strong);
+}
+.chip.tiny { padding: 0 8px; font-size: 0.75rem; }
+
+.players {
+  list-style: none;
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.player {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--surface-border);
+  text-align: left;
+}
+.player.you { border-color: var(--brand-ink); }
+.player.away { opacity: 0.6; }
+.player-rank { width: 1.6em; color: var(--muted-strong); font-variant-numeric: tabular-nums; }
+.player-name { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--ink); }
+.player-score { color: var(--brand-ink); font-variant-numeric: tabular-nums; }
+.player-tick { display: inline-flex; width: 18px; height: 18px; color: var(--ok); }
+.player-tick svg { width: 100%; height: 100%; }
+
+/* Party modal. */
+.party-host-btn { align-self: flex-start; padding: 9px 16px; }
+.party-join {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.party-code-field {
+  text-transform: uppercase;
+  letter-spacing: 0.2em;
+  font-size: 1.2rem;
+}
+.party-code-field::placeholder { text-transform: none; letter-spacing: normal; }
+.mode-note.party-warn { color: var(--error); }
+.mode-note.party-warn:empty { display: none; }

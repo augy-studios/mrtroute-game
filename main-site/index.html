@@ -76,6 +76,9 @@
                 <h1 class="brand-name">MRT Navigator Game</h1>
             </div>
             <div class="topbar-actions">
+                <button id="partyBtn" class="icon-btn" type="button" aria-haspopup="dialog" aria-label="Party">
+                    <span data-icon="users"></span>
+                </button>
                 <button id="guideBtn" class="icon-btn" type="button" aria-haspopup="dialog" aria-label="Line guide">
                     <span data-icon="route"></span>
                 </button>
@@ -95,7 +98,7 @@
             </div>
         </header>
 
-        <main class="card glass game" aria-labelledby="gameTitle">
+        <main id="gameCard" class="card glass game" aria-labelledby="gameTitle">
             <h2 id="gameTitle" class="visually-hidden">Line order quiz</h2>
 
             <!-- Shown first, while a run starts, and for anything that stops one. -->
@@ -159,11 +162,60 @@
                     </button>
                 </div>
             </section>
+
+            <!-- Party mode: this screen hosts, or this phone has joined one. -->
+            <section id="partyHost" class="panel party-panel hidden" aria-label="Party, hosting">
+                <p id="hostStatus" class="party-status" role="status" aria-live="polite"></p>
+                <div id="hostBody" class="party-body"></div>
+            </section>
+            <section id="partyGuest" class="panel party-panel hidden" aria-label="Party, joined">
+                <p id="guestStatus" class="party-status" role="status" aria-live="polite"></p>
+                <div id="guestBody" class="party-body"></div>
+            </section>
         </main>
 
         <footer class="foot">
             Made with <span class="footer-heart" data-icon="heartFilled" aria-label="love" role="img"></span> by Augy
         </footer>
+    </div>
+
+    <!-- Party modal: host on this screen, or join one with a code -->
+    <div class="modal-backdrop hidden" id="partyModal">
+        <div class="modal glass" role="dialog" aria-modal="true" aria-labelledby="partyModalTitle">
+            <div class="modal-head">
+                <h2 id="partyModalTitle">Party</h2>
+                <button class="icon-btn small" type="button" data-close-modal="partyModal" aria-label="Close">
+                    <span data-icon="close"></span>
+                </button>
+            </div>
+            <p id="partyOffline" class="mode-note party-warn hidden">You look offline. A party needs a connection.</p>
+
+            <p class="modal-section-label">Host on this screen</p>
+            <p class="mode-note">Shows a code and the questions here. Up to eight phones join and answer on their own.</p>
+            <button id="partyHostBtn" class="btn btn-primary pill party-host-btn" type="button">
+                <span data-icon="users"></span>Host a party
+            </button>
+
+            <p class="modal-section-label">Join a party</p>
+            <form id="partyJoinForm" class="party-join" autocomplete="off">
+                <label for="partyCodeInput" class="visually-hidden">Party code</label>
+                <input id="partyCodeInput" class="field party-code-field" type="text" placeholder="Code" maxlength="9"
+                    autocapitalize="characters" autocomplete="off" spellcheck="false" enterkeyhint="next" inputmode="text">
+                <label for="partyNameInput" class="visually-hidden">Your name</label>
+                <div class="name-row">
+                    <input id="partyNameInput" class="field" type="text" placeholder="Your name" maxlength="20"
+                        autocomplete="nickname" spellcheck="false" enterkeyhint="go">
+                    <button class="btn btn-primary" type="submit">Join</button>
+                </div>
+                <p id="partyJoinMsg" class="mode-note party-warn" role="status" aria-live="polite"></p>
+            </form>
+
+            <p class="mode-note">
+                Phones connect straight to the host screen. The same wifi, or a phone hotspot, works best; when
+                that fails, the game tries once more through a relay run by Cloudflare. The pairing service and,
+                when it is used, the relay see your device's internet address, never your answers.
+            </p>
+        </div>
     </div>
 
     <!-- Leaderboard modal -->

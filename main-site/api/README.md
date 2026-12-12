@@ -14,6 +14,7 @@ back in the reply to an answer, so the client can show what was right.
 All take and return JSON. Run and question endpoints need `client_key`: a
 random id the browser keeps in local storage, or `tg:<user id>` /
 `dc:<user id>` from a bot. A run is only visible to the key that started it.
+`/api/turn` is the exception: no `client_key`, and same-site pages only.
 
 | Endpoint | Body | Returns |
 |---|---|---|
@@ -24,6 +25,7 @@ random id the browser keeps in local storage, or `tg:<user id>` /
 | `POST /api/leaderboard/submit` | `run_id, name` | `name, rank, best_score, total, runs, total_rank` |
 | `POST /api/leaderboard/name` | `name` | `name`, cleaned, or a `400` saying why not |
 | `GET /api/leaderboard` | `?board=best` (default) or `?board=total` | `board, entries`, cached 30 s |
+| `POST /api/turn` | none | `iceServers, ttl`, never cached |
 
 `run/state` and `leaderboard/name` are additions to the spec's list:
 `run/state` so a client can pick a run up again after a reload or restart,
@@ -53,6 +55,62 @@ answered, run finished, already submitted or answered too fast, `410` run
 expired. A
 `409 already_answered` also carries the result the first answer
 got, so a double tap shows the same thing twice.
+
+## TURN credentials
+
+`POST /api/turn` is for party mode. When a guest's direct connection fails,
+the guest asks here for short-lived Cloudflare TURN credentials and tries
+again through the relay. It returns `{ iceServers, ttl }` and nothing else:
+the Cloudflare key ID and token stay on the server. The credentials last four
+hours (`ttl` is in seconds). It does not use Supabase, so it works whether or
+not that is configured. Full design: [`CFTURN-p2p-spec.md`](../../docs/CFTURN-p2p-spec.md).
+
+**Origin rule.** The `Origin` header must be the host the request came to, so
+the custom domain, the `.vercel.app` URL, previews and `vercel dev` all work
+with no setup. Other origins get `403`, unless listed in
+`TURN_ALLOWED_ORIGINS`, which also get CORS headers and a `204` to the
+preflight. This keeps other websites out, not scripts, which can fake the
+header; the rate limit below does that job.
+
+| Status | Meaning |
+|---|---|
+| `200` | `{ iceServers, ttl }` |
+| `403` | Origin is not this site or listed |
+| `405` | Not a POST |
+| `429` | Over the firewall rate limit |
+| `503` | `TURN_DISABLED` is set, or `CF_TURN_KEY_ID` / `CF_TURN_API_TOKEN` is missing. Party mode stays STUN only. |
+| `502` | Cloudflare refused or could not be reached |
+
+Every reply carries `Cache-Control: no-store` and `Vary: Origin`.
+
+**Cost.** Cloudflare bills data sent from its relay to clients: the first
+1,000 GB a month is free, then $0.05 a GB. Only guests whose direct path
+failed use it, at roughly 80 MB per relayed guest-hour. Anyone holding
+credentials can use the relay until they expire, so the rate limit is the cost
+guard. Watch usage under Realtime in the Cloudflare dashboard.
+
+**Rate limit (add by hand).** In the Vercel project: Firewall, Configure,
+New rule.
+
+- If Request Path equals `/api/turn`
+- Then Rate Limit, keyed by IP, 30 requests per 60 seconds
+- Action on limit: Deny (429)
+
+It is 30 because carrier NAT, schools and offices put many people behind one
+IP, and they are the ones likely to need the relay.
+
+**Emergency stop.** When usage looks wrong, fastest first:
+
+1. Delete or regenerate the TURN key under Realtime, TURN Server in the
+   Cloudflare dashboard. Immediate; the endpoint starts failing and party mode
+   falls back to STUN only. To turn the relay back on, create a new key,
+   update `CF_TURN_KEY_ID` and `CF_TURN_API_TOKEN` in Vercel and redeploy.
+2. Set `TURN_DISABLED` in Vercel and redeploy. Slower, since env var changes
+   only reach new deployments, but it keeps the key. Remove it and redeploy to
+   switch the relay back on.
+
+Credentials already handed out work until their TTL ends unless the key is
+deleted.
 
 ## Rules
 
@@ -112,13 +170,13 @@ Check changes with `node scripts/sample-questions.mjs`.
 
 Bots send `Authorization: Bearer <BOT_API_TOKEN>`. A wrong token is a `401`,
 not a fallback to browser rules. Browsers send nothing. There is no rate
-limiting.
+limiting, except the firewall rule on `/api/turn` above.
 
 ## Files
 
 | Path | What it is |
 |---|---|
-| `run/*.js`, `question/*.js`, `leaderboard/*.js` | The endpoints. |
+| `run/*.js`, `question/*.js`, `leaderboard/*.js`, `turn.js` | The endpoints. |
 | `_lib/questions.js` | The five templates, difficulty and wrong answers. Pure. |
 | `_lib/network.js` | Lines, stops and links as a graph, loaded from Supabase and cached. |
 | `_lib/runs.js` | Runs, and what a client may see of runs and questions. |

@@ -5,7 +5,9 @@ run, four answers each, one tap. Every question is generated from the station
 data, so there is nothing hand-written and the pool is effectively unlimited.
 
 Live at <https://mrtnav.uwuapps.org>. Three clients over one API: a PWA, a
-Telegram bot and a Discord bot.
+Telegram bot and a Discord bot. The PWA also has party mode: one screen hosts
+a run and up to eight phones join with a code and answer on their own,
+connected peer to peer.
 
 ## What runs where
 
@@ -33,12 +35,15 @@ README.md
 migrations/      SQL to run in the Supabase SQL editor
 scripts/         seed, question sampler, and pre-deploy checks
 main-site/       the site Vercel deploys, including api/
+docs/            the peer-to-peer specs party mode is built to
 telegram-bot/    Telethon bot
 discord-bot/     discord.py bot
 ```
 
 The `uwuapps-*.md`, `update-bar-spec.md`, `telethon-richmessage-retrofit.md`
 and `02-line-order.md` files at the root are the specs this is built to.
+The peer-to-peer specs live in `docs/`: `docs/STUN-p2p-spec.md` and
+`docs/CFTURN-p2p-spec.md`, which party mode is built to.
 
 ## First setup
 
@@ -51,9 +56,13 @@ and `02-line-order.md` files at the root are the specs this is built to.
 3. On the Vercel project, add `BOT_API_TOKEN`: a long random string, for
    example from `openssl rand -hex 32`. `SUPABASE_URL` and
    `SUPABASE_SERVICE_KEY` are already there.
-4. Point `mrtnav.uwuapps.org` at the Vercel project and deploy `main-site`.
-5. Set up the Telegram bot: `telegram-bot/setup.md`.
-6. Set up the Discord bot: `discord-bot/setup.md`.
+4. Confirm `CF_TURN_KEY_ID` and `CF_TURN_API_TOKEN` are on the Vercel project,
+   then add the `/api/turn` firewall rate-limit rule in the Vercel dashboard
+   (see `main-site/api/README.md`). Without the keys party mode stays STUN
+   only; without the rule the relay has no cost guard.
+5. Point `mrtnav.uwuapps.org` at the Vercel project and deploy `main-site`.
+6. Set up the Telegram bot: `telegram-bot/setup.md`.
+7. Set up the Discord bot: `discord-bot/setup.md`.
 
 ## Before every deploy
 
@@ -65,6 +74,7 @@ and `02-line-order.md` files at the root are the specs this is built to.
 node scripts/check-sw.mjs
 node scripts/check-precache.mjs
 node scripts/check-theme.mjs
+node scripts/check-p2p.mjs
 ```
 
 ## Checking the questions

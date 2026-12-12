@@ -11,6 +11,7 @@ dependencies; the seed needs Python 3.10 or later and no dependencies.
 | `check-sw.mjs` | Fails if `skipWaiting()` or `clients.claim()` appear outside the service worker's message handler, or other update bar rules break. |
 | `check-precache.mjs` | Fails if a `PRECACHE` entry is missing on disk, or a module or data file is not precached. |
 | `check-theme.mjs` | Fails if a page's pre-paint script drifts from the hours or key in `js/theme.js`. |
+| `check-p2p.mjs` | Fails if a browser file holds a relay URL or Cloudflare key, a `new Peer(` skips `peerOptions()`, or the service worker could cache `/api/turn`. |
 
 ## How line order is worked out
 

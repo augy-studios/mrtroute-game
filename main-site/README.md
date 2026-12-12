@@ -34,6 +34,45 @@ a browser, kept in local storage and separate from the bots':
 
 The bots' "remove old cards" is left out: there are no old cards here.
 
+**Party mode:** the people button. One screen hosts: it shows a QR code, a
+six-character code and a join link (`/join?id=CODE`), then the questions.
+Up to eight phones join, by scanning, by the link, or by typing the code, and
+answer on their own phones within 30 seconds. The host is the only client
+that calls the game API. When everyone has answered, or the time is up, it
+answers with the party's most common pick (ties go to whoever answered
+first; nobody answering means a random pick), and scores each player against
+the answer that comes back. Players are ranked at the end, and the party's
+own run, that one host run, can go on the leaderboard under a name. Players'
+own scores never do.
+
+The phones talk straight to the host screen over WebRTC: PeerJS 1.5.4 from
+cdnjs, loaded only when party mode is opened, its free public broker for the
+introduction, and STUN only. A phone whose direct path does not open within
+15 seconds asks `/api/turn` for short-lived Cloudflare relay credentials and
+tries once more, for up to 20 seconds, saying "Trying another route...". If
+the relay is unavailable it says what the STUN-only build says. Pairing is
+`js/p2p.js`, built to `docs/STUN-p2p-spec.md` and `docs/CFTURN-p2p-spec.md`;
+the party itself is `js/party.js`.
+
+| Message | Direction | Meaning |
+|---|---|---|
+| `hello { v }` | phone to host | Send me everything. An old `v` gets `reload`. |
+| `answer { qid, choice }` | phone to host | One answer, locked once sent. |
+| `ping` | phone to host | Every half second; a phone silent for 4 seconds is dropped and can rejoin. |
+| `bye` | phone to host | Leaving on purpose; frees the seat, the code stays live. |
+| `state` | host to phone | The full picture for that phone, 20 times a second. |
+| `full`, `end`, `reload` | host to phone | No seat left; the host ended the party; reload to match the host's build. |
+
+A reload on either side comes back to the same party: the host keeps the
+game in session storage and its code in local storage, and a phone keeps its
+seat id, so its score survives. A screen wake lock keeps both awake.
+
+**Privacy:** the PeerJS broker sees each device's peer id and IP address,
+never what is sent. Connected devices learn each other's public IP address.
+When the relay is used, Cloudflare carries the encrypted traffic and sees
+both devices' IP addresses, never the content, and the phone's peer sees a
+Cloudflare address instead of the phone's own. The party window says so.
+
 **Line guide:** the route button lists every line's stations in order, with
 where branches leave and loops return. It reads `data/network.json`, which is
 precached, so it works with no connection.
@@ -62,5 +101,13 @@ deployments, since anything in this directory would otherwise be served.
 | `SUPABASE_URL` | The shared uwuapps project. Already set. |
 | `SUPABASE_SERVICE_KEY` | Service role key. Server side only, never sent to a browser. Already set. |
 | `BOT_API_TOKEN` | The bots' bearer token. New for this app. |
+| `CF_TURN_KEY_ID` | Cloudflare TURN key ID, for party mode's relay. Already set. Without it `/api/turn` answers 503 and party mode stays STUN only. |
+| `CF_TURN_API_TOKEN` | The TURN key's API token. Server side only. Already set. |
+| `TURN_ALLOWED_ORIGINS` | Optional. Extra origins allowed to call `/api/turn`, comma separated. |
+| `TURN_DISABLED` | Optional. Any value switches the relay off after a redeploy. |
 
 `LTA_ACCOUNT_KEY` exists on the project and is not used here.
+
+The rate limit on `/api/turn` is a Vercel Firewall rule, not code, so it must
+be added by hand in the Vercel dashboard. Steps, and what to do if relay usage
+looks wrong, are in [`api/README.md`](api/README.md#turn-credentials).

@@ -7,7 +7,9 @@
 // What happens to each request:
 //
 //   navigation              the shell this worker owns, network if absent
-//   /api/                   not intercepted: questions need the network
+//   /join                   the shell, as "/": party links open offline too
+//   /api/                   not intercepted: questions need the network,
+//                           and /api/turn hands out relay credentials
 //   same origin assets      cache first
 //   Google Fonts            cache first, in a cache that outlives versions
 //   other cross origin      not intercepted (analytics, ads)
@@ -29,9 +31,14 @@
 //    worker can fill its new cache from the HTTP cache's old files.
 //
 // 4. Nothing under /api/ is ever cached. A cached question or leaderboard is
-//    a wrong answer, not a stale one.
+//    a wrong answer, not a stale one, and /api/turn's relay credentials are
+//    a spending token that must never sit in a cache.
+//
+// 5. PeerJS (cdnjs) and its broker are cross origin, so never intercepted.
+//    An old signalling client against a live broker is worse than a clear
+//    "could not load". See docs/STUN-p2p-spec.md.
 
-const VERSION = "mrtnav-v4";
+const VERSION = "mrtnav-v5";
 
 const SHELL = `mrtnav-shell-${VERSION}`;
 
@@ -64,6 +71,9 @@ const PRECACHE = [
   "/js/icons.js",
   "/js/ui.js",
   "/js/update-bar.js",
+  "/js/party.js",
+  "/js/p2p.js",
+  "/js/qr.js",
 
   "/data/network.json",
 
@@ -176,7 +186,8 @@ self.addEventListener("fetch", (event) => {
 async function navigation(request, url) {
   const shell = await caches.open(SHELL);
 
-  const own = await shell.match(url.pathname);
+  // The party join link is the game page; vercel.json rewrites it too.
+  const own = await shell.match(url.pathname === "/join" ? "/" : url.pathname);
   if (own) return own;
 
   try {

@@ -5,6 +5,7 @@ import { initGame } from "./game.js";
 import { initLeaderboard } from "./leaderboard.js";
 import { initGuide } from "./guide.js";
 import { initSettings } from "./settings.js";
+import { initParty } from "./party.js";
 
 /* Theme modal, per uwuapps-theme.md section 6. */
 
@@ -95,6 +96,7 @@ function boot() {
   initSettings();
   initGuide();
   initGame();
+  initParty();
   initUpdateBar();
 }
 
