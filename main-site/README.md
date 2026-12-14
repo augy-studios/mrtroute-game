@@ -100,6 +100,12 @@ players who picked the same size are matched. The host's own screen plays as
 one of the players, and the match is an ordinary party run, so it can be added
 to the leaderboard the usual way.
 
+- **Reload:** each tab remembers its match for 15 minutes (`mrtnav.onlineMatch`
+  in sessionStorage). After a reload the host reopens the same code as an
+  ordinary party (no auto start, its own stored party code untouched) with
+  the note "Reopened your online match", and guests rejoin the same code,
+  asking again every 2 seconds for up to 20 while the host reloads too. A
+  reload never starts a new search. Leaving, ending or being removed clears it.
 - **How:** the browser polls `POST /api/match` about every two seconds
   (`main-site/js/matchmaking.js`). One queue is shared by every uwugames app
   (`uwugames_matchmaking`). The longest-waiting player hosts under the code

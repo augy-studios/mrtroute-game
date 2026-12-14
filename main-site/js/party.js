@@ -47,6 +47,10 @@ const MATCH_SETTINGS = { questions: MATCH_QUESTIONS, seconds: ANSWER_MS / 1000 }
 // Host
 const HOST_CODE_KEY = "mrtnav.partyCode"; // local: the code survives a reload
 const HOST_PLAYS_KEY = "mrtnav.partyHostPlays"; // local: "0" = just show the screen
+const ONLINE_KEY = "mrtnav.onlineMatch"; // session: this tab's online match, to reopen after a reload
+const ONLINE_MAX_AGE_MS = 15 * 60 * 1000;
+const REOPEN_RETRY_MS = 2000; // the broker may still hold the code from before the reload
+const REOPEN_RETRY_FOR_MS = 20000;
 const HOST_STATE_KEY = "mrtnav.partyHost"; // session: the game in progress
 // Guest
 const LAST_KEY = "mrtnav.partyLastCode";
@@ -181,6 +185,7 @@ export function partyActive() {
 let host = null;
 let hosting = false;
 let retriedTaken = false;
+let reopenFor = 0; // when the broker first said the match's code was held
 let game = null; // see newGame()
 let hostStatus = { status: "idle" };
 let hostError = null; // { text, retry }
@@ -195,9 +200,31 @@ let chatLimit = makeRateLimit();
 const bannedPeers = new Set(); // runtime; the banned seats live in game.banned
 const lastHeard = new Map();
 
+// The online match this tab belongs to, if it is still fresh. Cleared by
+// whoever ends the party, and after 15 minutes.
+function readOnline() {
+  try {
+    const m = JSON.parse(session.get(ONLINE_KEY) ?? "null");
+    if (m && (m.role === "host" || m.role === "guest") && isValidCode(m.code) && Date.now() - m.ts < ONLINE_MAX_AGE_MS) return m;
+  } catch {
+    // Unreadable: treated as none.
+  }
+  session.set(ONLINE_KEY, null);
+  return null;
+}
+
+function rememberOnline(role, info) {
+  session.set(ONLINE_KEY, JSON.stringify({ role, ts: Date.now(), ...info }));
+}
+
+function forgetOnline(role) {
+  if (!role || readOnline()?.role === role) session.set(ONLINE_KEY, null);
+}
+
 function newGame(code, seats = []) {
   return {
     code,
+    reopened: false, // an online match brought back after a reload: now an ordinary party
     online: false, // an online match: the code is the match's, not ours
     banned: [], // seats the host removed: refused for the rest of the party
     hostPlays: true, // the host's own screen takes a seat (HOST_SEAT) and answers
@@ -268,7 +295,7 @@ const standings = () => [...game.seats].sort((a, b) => b.score - a.score || a.or
 
 // `match` ({ code, size, name }) hosts an online match under exactly that
 // code. The player's own stored party code is left alone.
-export async function startHosting({ resume = false, match = null } = {}) {
+export async function startHosting({ resume = false, match = null, reopen = null } = {}) {
   if (hosting) return;
   cancelSearch();
   matchJoin = null;
@@ -276,12 +303,21 @@ export async function startHosting({ resume = false, match = null } = {}) {
   hosting = true;
 
   const saved = resume ? loadGame() : null;
+  // A reload during an online match: the same code, the same seats, but from
+  // here on an ordinary party that the host starts by hand.
+  const reopened = Boolean(reopen || saved?.online || saved?.reopened);
   const stored = local.get(HOST_CODE_KEY);
-  const code = match?.code ?? saved?.code ?? (isValidCode(stored) ? stored : generateCode());
-  if (!match && !saved?.online) local.set(HOST_CODE_KEY, code);
-  game = saved ?? newGame(code, game?.seats ?? []);
+  const code = match?.code ?? saved?.code ?? reopen?.code ?? (isValidCode(stored) ? stored : generateCode());
+  if (!match && !reopened) local.set(HOST_CODE_KEY, code);
+  game = saved ?? newGame(code, reopen ? [] : game?.seats ?? []);
   game.code = code;
-  if (!match && !saved) game.hostPlays = hostPref();
+  if (reopened) {
+    game.reopened = true;
+    game.online = false;
+    game.hostPlays = true;
+    if (reopen && !saved) game.seats = [];
+  }
+  if (!match && !saved && !reopen) game.hostPlays = hostPref();
   if (!match) syncHostSeat();
   if (match) {
     game.online = true;
@@ -291,6 +327,7 @@ export async function startHosting({ resume = false, match = null } = {}) {
     game.seats = [{ seat: HOST_SEAT, name: cleanName(match.name, "Player"), score: 0, right: 0, order: 1, online: true }];
     game.joined = 1;
     matchInfo = { players: match.players, settings: match.settings, size: match.size };
+    rememberOnline("host", { code, size: match.size, name: match.name, players: match.players, settings: match.settings });
   }
   saveGame();
 
@@ -317,13 +354,27 @@ async function openHost(code) {
   host = hc;
   hc.addEventListener("status", ({ detail }) => {
     if (hc !== host) return;
-    if (detail.taken && !retriedTaken && !game.online) {
+    if (detail.taken && (game.online || game.reopened)) {
+      // A match's code is never swapped. After a reload the broker may still
+      // hold it for a few seconds: ask again.
+      reopenFor ||= Date.now();
+      if (Date.now() - reopenFor < REOPEN_RETRY_FOR_MS) {
+        hostStatus = { status: "connecting" };
+        renderHost();
+        setTimeout(() => hc === host && openHost(game.code), REOPEN_RETRY_MS);
+        return;
+      }
+    }
+    if (detail.taken && !retriedTaken && !game.online && !game.reopened) {
       // Another tab, or the broker still holding this code from a reload.
       retriedTaken = true;
       newCode();
       return;
     }
-    if (detail.status === "waiting") retriedTaken = false;
+    if (detail.status === "waiting") {
+      retriedTaken = false;
+      reopenFor = 0;
+    }
     hostStatus = detail;
     renderHost();
   });
@@ -361,7 +412,8 @@ function endParty() {
   hosting = false;
   clearInterval(tickTimer);
   clearInterval(checkTimer);
-  const wasMatch = Boolean(game?.online);
+  const wasMatch = Boolean(game?.online || game?.reopened);
+  forgetOnline("host");
   game = null;
   saveGame();
   // The code is spent: a later party gets a fresh one. A match's code was
@@ -856,6 +908,7 @@ function hostView() {
   } else if (g.phase === "lobby") {
     parts.push(
       h("h3", { class: "party-title", text: "Join the party" }),
+      g.reopened ? h("p", { class: "mode-note", role: "status", text: `Reopened your online match: players can rejoin with code ${g.code}.` }) : null,
       h("p", { class: "party-lead", text: "Scan the code with a phone, or open the link and enter the code." }),
       h("div", { class: "party-qr", "aria-hidden": "true" }),
       h("p", { class: "party-code", "aria-label": `Code ${spaced(g.code)}`, text: g.code }),
@@ -864,7 +917,7 @@ function hostView() {
       playerList({ scores: false }),
       actions(
         button("Start the game", "next", startGame, { primary: true, disabled: !onlineSeats().length }),
-        button("New code", "refresh", () => newCode()),
+        g.reopened ? null : button("New code", "refresh", () => newCode()),
         button("End party", "close", endParty)
       )
     );
@@ -1149,6 +1202,11 @@ function onStatus(detail) {
       return;
     }
     matchJoin.failed = true;
+    if (matchJoin.resumed) {
+      // A reload that could not find the host: the normal error, no search.
+      forgetOnline("guest");
+      matchJoin = null;
+    }
   }
 
   if (detail.status === "unreachable" && mode === "direct") {
@@ -1301,6 +1359,7 @@ function finishGuest(text, { reload = false } = {}) {
   session.set(GUEST_SESSION_KEY, null);
   session.set(RELAY_KEY, null);
   local.set(LAST_KEY, null);
+  forgetOnline("guest");
   const g = guest;
   guest = null;
   g?.close();
@@ -1328,6 +1387,7 @@ function stopGuest() {
   session.set(GUEST_SESSION_KEY, null);
   session.set(RELAY_KEY, null);
   local.set(LAST_KEY, null);
+  forgetOnline("guest");
   view.state = null;
   view.ended = null;
   view.status = { status: "idle" };
@@ -1629,6 +1689,7 @@ function onMatched(m, name) {
   if (hosting) endParty();
   matchInfo = info;
   matchJoin = { code: m.code, name, startedAt: Date.now(), failed: false };
+  rememberOnline("guest", { code: m.code, size: m.size, name, players: m.players, settings: m.settings });
   join(m.code);
 }
 
@@ -1700,10 +1761,20 @@ export function initParty() {
   const fromLink = location.pathname === "/join" ? normaliseCode(params.get("id")) : "";
   if (location.pathname === "/join") history.replaceState(null, "", "/");
 
+  const online = readOnline();
   if (loadGame()) {
     startHosting({ resume: true });
+  } else if (online?.role === "host") {
+    startHosting({ reopen: { code: online.code, name: online.name } });
   } else if (isValidCode(session.get(GUEST_SESSION_KEY)) && (!fromLink || fromLink === session.get(GUEST_SESSION_KEY))) {
-    join(session.get(GUEST_SESSION_KEY));
+    const rejoin = session.get(GUEST_SESSION_KEY);
+    // A reload during an online match: rejoin the same code, asking again
+    // every 2 s for up to 20 s while the host reloads too.
+    if (online?.role === "guest" && online.code === rejoin) {
+      matchInfo = { players: online.players, settings: online.settings, size: online.size };
+      matchJoin = { code: rejoin, name: cleanName(online.name, ""), startedAt: Date.now(), failed: false, resumed: true };
+    }
+    join(rejoin);
   } else if (fromLink || location.pathname === "/join") {
     openParty(fromLink);
   }
