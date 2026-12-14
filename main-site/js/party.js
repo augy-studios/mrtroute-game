@@ -21,6 +21,8 @@ import {
   isValidCode,
   normaliseCode,
 } from "./p2p.js";
+import { CHAT_MAX, cleanChat, makeRateLimit } from "./chat-core.js";
+import { chatLink, chatReceive, chatReset, chatSetSelf, chatSlow, initChat } from "./chat.js";
 import { MatchSearch, formatWait } from "./matchmaking.js";
 import { qrSvg } from "./qr.js";
 import { getSettings, saveSettings } from "./settings.js";
@@ -189,12 +191,15 @@ let checkTimer = null;
 
 // Runtime only: which peer sits in which seat, and when each was last heard.
 const peerSeat = new Map();
+let chatLimit = makeRateLimit();
+const bannedPeers = new Set(); // runtime; the banned seats live in game.banned
 const lastHeard = new Map();
 
 function newGame(code, seats = []) {
   return {
     code,
     online: false, // an online match: the code is the match's, not ours
+    banned: [], // seats the host removed: refused for the rest of the party
     hostPlays: true, // the host's own screen takes a seat (HOST_SEAT) and answers
     size: 0, // players wanted, for a match
     startedAt: 0, // when the match began waiting for players
@@ -292,6 +297,7 @@ export async function startHosting({ resume = false, match = null } = {}) {
   enterPartyView("host");
   renderHost(true);
   keepAwake(true);
+  chatLink(true);
 
   clearInterval(tickTimer);
   clearInterval(checkTimer);
@@ -363,12 +369,20 @@ function endParty() {
   if (!wasMatch) local.set(HOST_CODE_KEY, null);
   peerSeat.clear();
   lastHeard.clear();
+  bannedPeers.clear();
+  chatLimit = makeRateLimit();
+  chatReset();
   keepAwake(false);
   leavePartyView();
 }
 
 function onGuestJoin({ id, metadata }) {
   const seatId = typeof metadata?.seat === "string" && /^[A-Za-z0-9_-]{8,40}$/.test(metadata.seat) ? metadata.seat : id;
+  if (bannedPeers.has(id) || game.banned?.includes(seatId)) {
+    host.send({ type: "kicked" }, id);
+    setTimeout(() => host?.kick(id), 200);
+    return;
+  }
   let seat = seatById(seatId);
   if (!seat) {
     if (game.seats.length >= MAX_PLAYERS) {
@@ -429,6 +443,9 @@ function onGuestMessage(message, from) {
     case "answer":
       onAnswer(seatId, message);
       break;
+    case "chat":
+      if (seatById(seatId)) hostChat(seatById(seatId), from, message.text);
+      break;
     case "bye": {
       // Leaving on purpose frees the seat. The code stays: others are here.
       peerSeat.delete(from);
@@ -444,6 +461,56 @@ function onGuestMessage(message, from) {
       // ping, and anything a newer build sends: nothing to do.
       break;
   }
+}
+
+/* ---- chat: guests send text to the host, which cleans, rate limits and
+   relays it to everyone. Names come from the host's own seat list. ---- */
+
+const chatId = (seat) => (seat.seat === HOST_SEAT ? "host" : `p${seat.order}`);
+
+function hostChat(seat, from, raw) {
+  if (typeof raw !== "string") return;
+  const text = cleanChat(raw.slice(0, CHAT_MAX * 4));
+  if (!text) return;
+  const id = chatId(seat);
+  if (!chatLimit.allow(id)) {
+    if (from) host?.send({ type: "chatSlow" }, from);
+    else chatSlow();
+    return;
+  }
+  host?.send({ type: "chat", from: id, name: seat.name, text });
+  chatReceive({ from: id, name: seat.name, text });
+}
+
+function onChatSend(text) {
+  if (hosting && game) {
+    hostChat(seatById(HOST_SEAT) ?? { seat: HOST_SEAT, name: hostSeatName(), order: 0 }, null, text);
+  } else if (guest?.status === "connected") {
+    guest.send({ type: "chat", text });
+  }
+}
+
+// Host only: removes a guest and refuses it, by seat and by link, until the
+// party ends.
+function kickSeat(seatId) {
+  const seat = seatById(seatId);
+  if (!hosting || !seat || seatId === HOST_SEAT) return;
+  if (!window.confirm(`Remove ${seat.name}?`)) return;
+  game.banned = [...(game.banned ?? []), seatId];
+  for (const [peer, s] of [...peerSeat]) {
+    if (s !== seatId) continue;
+    bannedPeers.add(peer);
+    host.send({ type: "kicked" }, peer);
+    peerSeat.delete(peer);
+    lastHeard.delete(peer);
+    setTimeout(() => host?.kick(peer), 200);
+  }
+  game.seats = game.seats.filter((x) => x.seat !== seatId);
+  delete game.picks[seatId];
+  game.order = game.order.filter((x) => x !== seatId);
+  saveGame();
+  renderHost(true);
+  maybeRevealEarly();
 }
 
 function hostAnswer(choice) {
@@ -657,6 +724,7 @@ function snapshotFor(seatId) {
     remainingMs: game.phase === "question" ? Math.max(0, game.deadline - now) : 0,
     players: list,
     scores: showScores,
+    me: seat ? chatId(seat) : null,
     you: seat
       ? {
           name: seat.name,
@@ -703,7 +771,10 @@ function playerList({ scores, answered }) {
       s.relay ? h("span", { class: "chip tiny", text: "via relay" }) : null,
       !s.online ? h("span", { class: "chip tiny", text: "away" }) : null,
       answered && s.seat in game.picks ? h("span", { class: "player-tick", "aria-label": "answered" }, iconEl("check")) : null,
-      scores ? h("span", { class: "player-score", text: String(s.score) }) : null
+      scores ? h("span", { class: "player-score", text: String(s.score) }) : null,
+      s.seat !== HOST_SEAT
+        ? h("button", { type: "button", class: "player-kick", text: "Remove", "aria-label": `Remove ${s.name}`, onclick: () => kickSeat(s.seat) })
+        : null
     )
   );
   if (!rows.length) return h("p", { class: "party-empty", text: "Nobody here yet." });
@@ -1105,6 +1176,7 @@ function onStatus(detail) {
   }
 
   if (detail.status === "dropped" && !view.ended) scheduleRejoin();
+  if (!hosting) chatLink(detail.status === "connected");
 
   renderGuestStatus({ ...detail, relay: mode === "relay" });
 }
@@ -1183,6 +1255,7 @@ function readState(m) {
     you,
     reveal,
     notice: m.notice ? str(m.notice, 200) : null,
+    me: str(m.me, 12),
   };
 }
 
@@ -1196,9 +1269,19 @@ function onHostMessage(message) {
         view.pending = null;
       }
       view.state = state;
+      chatSetSelf(state.me || null);
       renderGuest();
       break;
     }
+    case "chat":
+      chatReceive(message);
+      break;
+    case "chatSlow":
+      chatSlow();
+      break;
+    case "kicked":
+      finishGuest("The host removed you from the game.");
+      break;
     case "full":
       finishGuest("This party is full: it already has eight players.");
       break;
@@ -1223,6 +1306,7 @@ function finishGuest(text, { reload = false } = {}) {
   g?.close();
   stopPinging();
   keepAwake(false);
+  chatReset();
   renderGuestStatus({ status: "idle" });
 }
 
@@ -1247,6 +1331,7 @@ function stopGuest() {
   view.state = null;
   view.ended = null;
   view.status = { status: "idle" };
+  if (!hosting) chatReset();
   if (!hosting) {
     keepAwake(false);
     leavePartyView();
@@ -1590,6 +1675,7 @@ export function initParty() {
     startHosting();
   });
   $("partyJoinForm").addEventListener("submit", onJoinSubmit);
+  initChat(onChatSend);
 
   // Number keys answer on a phone with a keyboard too.
   document.addEventListener("keydown", (e) => {

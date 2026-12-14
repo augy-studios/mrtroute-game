@@ -49,6 +49,20 @@ the answer that comes back. Players are ranked at the end, and the party's
 own run, that one host run, can go on the leaderboard under a name. Players'
 own scores never do.
 
+**Live chat:** in parties and online matches, every screen, the host's
+included, has a chat button (speech bubble, unread badge). Messages go over
+the same peer to peer connection, relayed by the host; nothing is sent to or
+stored on a server, and it is gone when the game ends. Text is up to 140
+characters, run through the GFTV word filter (`js/chat-core.js`, links are
+removed too), plus one-tap quick reactions. The host cleans every message and
+allows 3 per 5 seconds per player (a faster sender gets "Slow down a little.").
+Each player can mute another (this device, this session) and turn chat off in
+Settings (device wide; the host still relays for others). The host can remove
+a guest ("Remove" in the player list, with a confirm): that guest is told, and
+its seat and link are refused until the party ends. New messages: `chat`
+(phone to host, and host to all), `chatSlow`, `kicked`; older builds ignore
+them, so the protocol version is unchanged.
+
 The phones talk straight to the host screen over WebRTC: PeerJS 1.5.4 from
 cdnjs, loaded only when party mode is opened, its free public broker for the
 introduction, and STUN only. A phone whose direct path does not open within
