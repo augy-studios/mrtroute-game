@@ -9,7 +9,9 @@ const PEERJS_URL = "https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.m
 const PEER_PREFIX = "mrtnav-party-";
 const CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXYZ23456789";
 export const CODE_LENGTH = 6;
-export const PROTOCOL_VERSION = 1;
+// 2: the join carries a hidden player id, so a removed player stays removed
+// after a reload.
+export const PROTOCOL_VERSION = 2;
 const CONNECT_TIMEOUT_MS = 15000;
 
 // STUN only. Supplying `config` replaces PeerJS's default, which includes a

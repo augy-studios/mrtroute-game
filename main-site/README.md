@@ -62,6 +62,10 @@ a guest ("Remove" in the player list, with a confirm): that guest is told, and
 its seat and link are refused until the party ends. New messages: `chat`
 (phone to host, and host to all), `chatSlow`, `kicked`; older builds ignore
 them, so the protocol version is unchanged.
+Kicks also use a hidden random per-browser id (`js/player-id.js`) so a reload
+doesn't get round them; the id isn't the leaderboard key and never leaves the
+game connection. The host keeps removed ids in session storage, so a reload
+that reopens the same code still refuses them (`js/id-bans.js`).
 
 The phones talk straight to the host screen over WebRTC: PeerJS 1.5.4 from
 cdnjs, loaded only when party mode is opened, its free public broker for the

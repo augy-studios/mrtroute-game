@@ -18,5 +18,6 @@ ES modules, loaded from `app.js`. Every file here must also be listed in
 | `party.js` | Party mode: the host screen, the guest screen, the protocol between them, and the relay fallback wiring. |
 | `p2p.js` | Pairing over PeerJS, STUN first with a Cloudflare relay retry. Built to `docs/STUN-p2p-spec.md` and `docs/CFTURN-p2p-spec.md`; knows nothing about the quiz. |
 | `chat.js` | The chat button and panel (text only, mute, off switch). `chat-core.js` is the shared filter and rate limit, identical in every uwu game. |
+| `player-id.js` | The hidden per-browser id a host bans on a kick (not the leaderboard key; identical in every uwu game). `id-bans.js` keeps the host's banned ids for a reload. |
 | `qr.js` | A small QR code encoder for the join link, so the host screen needs no library. |
 | `matchmaking.js` | Online matches: `MatchSearch` polls `/api/match` for other searching players. Shared by every uwugames app; knows nothing about the quiz. |

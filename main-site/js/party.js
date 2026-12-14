@@ -22,6 +22,8 @@ import {
   normaliseCode,
 } from "./p2p.js";
 import { CHAT_MAX, cleanChat, makeRateLimit } from "./chat-core.js";
+import { getPlayerId, validPlayerId } from "./player-id.js";
+import { makeIdBans } from "./id-bans.js";
 import { chatLink, chatReceive, chatReset, chatSetSelf, chatSlow, initChat } from "./chat.js";
 import { MatchSearch, formatWait } from "./matchmaking.js";
 import { qrSvg } from "./qr.js";
@@ -198,6 +200,8 @@ let checkTimer = null;
 const peerSeat = new Map();
 let chatLimit = makeRateLimit();
 const bannedPeers = new Set(); // runtime; the banned seats live in game.banned
+const bannedIds = makeIdBans({ get: (k) => session.get(k), set: (k, v) => session.set(k, v) }); // hidden player ids, kept for this tab
+const seatHid = new Map(); // seat -> hidden player id, never relayed or shown
 const lastHeard = new Map();
 
 // The online match this tab belongs to, if it is still fresh. Cleared by
@@ -303,6 +307,10 @@ export async function startHosting({ resume = false, match = null, reopen = null
   hosting = true;
 
   const saved = resume ? loadGame() : null;
+  // The same code again (a reload) keeps the removed players out; a new game
+  // starts with none.
+  if (saved || reopen) bannedIds.restore();
+  else bannedIds.clear();
   // A reload during an online match: the same code, the same seats, but from
   // here on an ordinary party that the host starts by hand.
   const reopened = Boolean(reopen || saved?.online || saved?.reopened);
@@ -393,6 +401,7 @@ async function openHost(code) {
 }
 
 async function newCode() {
+  bannedIds.clear();
   local.set(HOST_CODE_KEY, null);
   const code = generateCode();
   local.set(HOST_CODE_KEY, code);
@@ -422,6 +431,8 @@ function endParty() {
   peerSeat.clear();
   lastHeard.clear();
   bannedPeers.clear();
+  bannedIds.clear();
+  seatHid.clear();
   chatLimit = makeRateLimit();
   chatReset();
   keepAwake(false);
@@ -430,11 +441,14 @@ function endParty() {
 
 function onGuestJoin({ id, metadata }) {
   const seatId = typeof metadata?.seat === "string" && /^[A-Za-z0-9_-]{8,40}$/.test(metadata.seat) ? metadata.seat : id;
-  if (bannedPeers.has(id) || game.banned?.includes(seatId)) {
+  const hid = validPlayerId(metadata?.hid);
+  if (bannedPeers.has(id) || game.banned?.includes(seatId) || (hid && bannedIds.has(hid))) {
     host.send({ type: "kicked" }, id);
     setTimeout(() => host?.kick(id), 200);
     return;
   }
+  if (hid) seatHid.set(seatId, hid);
+  else seatHid.delete(seatId);
   let seat = seatById(seatId);
   if (!seat) {
     if (game.seats.length >= MAX_PLAYERS) {
@@ -549,6 +563,8 @@ function kickSeat(seatId) {
   if (!hosting || !seat || seatId === HOST_SEAT) return;
   if (!window.confirm(`Remove ${seat.name}?`)) return;
   game.banned = [...(game.banned ?? []), seatId];
+  bannedIds.add(seatHid.get(seatId));
+  seatHid.delete(seatId);
   for (const [peer, s] of [...peerSeat]) {
     if (s !== seatId) continue;
     bannedPeers.add(peer);
@@ -1167,6 +1183,7 @@ async function attempt(nextMode) {
 
   const metadata = {
     seat: seatId(),
+    hid: getPlayerId(),
     name: cleanName(matchJoin ? matchJoin.name : (local.get(NAME_KEY) ?? getSettings().name ?? ""), ""),
   };
   try {
