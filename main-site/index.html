@@ -190,6 +190,29 @@
             </div>
             <p id="partyOffline" class="mode-note party-warn hidden">You look offline. A party needs a connection.</p>
 
+            <p class="modal-section-label">Find a match</p>
+            <p class="mode-note">Play online with other people who are searching. Everyone plays the same ten questions.</p>
+            <div id="matchIdle" class="match-row">
+                <label for="matchSize" class="visually-hidden">Players in the match</label>
+                <select id="matchSize" class="field">
+                    <option value="2">2 players</option>
+                    <option value="3">3 players</option>
+                    <option value="4">4 players</option>
+                    <option value="5">5 players</option>
+                    <option value="6">6 players</option>
+                    <option value="7">7 players</option>
+                    <option value="8">8 players</option>
+                </select>
+                <button id="matchFindBtn" class="btn btn-primary pill party-host-btn" type="button">
+                    <span data-icon="users"></span>Find a match
+                </button>
+            </div>
+            <div id="matchBusy" class="match-row hidden">
+                <p id="matchStatus" class="mode-note" role="status" aria-live="polite"></p>
+                <button id="matchCancelBtn" class="btn btn-quiet pill" type="button">Cancel</button>
+            </div>
+            <p id="matchMsg" class="mode-note party-warn" role="status" aria-live="polite"></p>
+
             <p class="modal-section-label">Host on this screen</p>
             <p class="mode-note">Shows a code and the questions here. Up to eight phones join and answer on their own.</p>
             <button id="partyHostBtn" class="btn btn-primary pill party-host-btn" type="button">

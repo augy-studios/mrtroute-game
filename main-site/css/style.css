@@ -721,3 +721,13 @@ body {
 .party-code-field::placeholder { text-transform: none; letter-spacing: normal; }
 .mode-note.party-warn { color: var(--error); }
 .mode-note.party-warn:empty { display: none; }
+
+/* Find a match, in the party window. */
+.match-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.match-row .field { flex: 0 0 auto; width: auto; }
+.mode-note.party-warn:empty { display: none; }

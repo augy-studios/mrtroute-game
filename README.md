@@ -77,6 +77,32 @@ node scripts/check-theme.mjs
 node scripts/check-p2p.mjs
 ```
 
+## Online matches
+
+"Find a match" in the party window pairs a player with strangers who are
+searching too, then plays over the same peer-to-peer party (STUN, with the
+Cloudflare relay fallback). The player picks a match size from 2 to 8; only
+players who picked the same size are matched. The host's own screen plays as
+one of the players, and the match is an ordinary party run, so it can be added
+to the leaderboard the usual way.
+
+- **How:** the browser polls `POST /api/match` about every two seconds
+  (`main-site/js/matchmaking.js`). One queue is shared by every uwugames app
+  (`uwugames_matchmaking`). The longest-waiting player hosts under the code
+  they sent and their options apply; the others join that code and see the
+  host's options on the "Match found" screen.
+- **Skill first, then anyone:** matches are by skill within a window of 0.1
+  either side, which widens to anyone after 30 seconds. Skill is this
+  browser's percentile (0 to 1) of its best leaderboard score among every
+  name's best, worked out on the server by `lineorder_match_skill` from the
+  runs this browser's `client_key` played and submitted. No history means
+  unrated, treated as 0.5. If that function is not applied, everyone is
+  unrated and matching still works.
+- **Migrations:** `005_uwugames_matchmaking.sql` (the shared queue, already
+  applied) and `006_lineorder_match_skill.sql` (this game's skill function).
+- **Firewall, by hand:** in the Vercel dashboard add a rule for `/api/match`,
+  keyed by IP, 120 requests per 60 seconds, action Deny.
+
 ## Checking the questions
 
 The game stands or falls on its wrong answers. `node scripts/sample-questions.mjs 30`

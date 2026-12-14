@@ -180,6 +180,8 @@ limiting, except the firewall rule on `/api/turn` above.
 | `_lib/questions.js` | The five templates, difficulty and wrong answers. Pure. |
 | `_lib/network.js` | Lines, stops and links as a graph, loaded from Supabase and cached. |
 | `_lib/runs.js` | Runs, and what a client may see of runs and questions. |
+| `match.js` | Online matches: `POST /api/match` polls or cancels a search in the shared queue. |
+| `_lib/skill.js` | A player's skill percentile for matching, via `lineorder_match_skill`; null if unrated. |
 | `_lib/http.js` | Auth, input checks, error replies. |
 | `_lib/names.js` | Leaderboard name cleaning and the English and Chinese word filter. |
 | `_lib/lines.js` | Line codes, names and colours. |

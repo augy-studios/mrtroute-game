@@ -38,7 +38,7 @@
 //    An old signalling client against a live broker is worse than a clear
 //    "could not load". See docs/STUN-p2p-spec.md.
 
-const VERSION = "mrtnav-v5";
+const VERSION = "mrtnav-v6";
 
 const SHELL = `mrtnav-shell-${VERSION}`;
 
@@ -73,6 +73,7 @@ const PRECACHE = [
   "/js/update-bar.js",
   "/js/party.js",
   "/js/p2p.js",
+  "/js/matchmaking.js",
   "/js/qr.js",
 
   "/data/network.json",

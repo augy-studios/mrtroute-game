@@ -18,3 +18,4 @@ ES modules, loaded from `app.js`. Every file here must also be listed in
 | `party.js` | Party mode: the host screen, the guest screen, the protocol between them, and the relay fallback wiring. |
 | `p2p.js` | Pairing over PeerJS, STUN first with a Cloudflare relay retry. Built to `docs/STUN-p2p-spec.md` and `docs/CFTURN-p2p-spec.md`; knows nothing about the quiz. |
 | `qr.js` | A small QR code encoder for the join link, so the host screen needs no library. |
+| `matchmaking.js` | Online matches: `MatchSearch` polls `/api/match` for other searching players. Shared by every uwugames app; knows nothing about the quiz. |

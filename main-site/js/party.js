@@ -8,7 +8,7 @@
 // Everything that crosses the channel is checked here before it is used, and
 // nothing received is ever put into innerHTML.
 
-import { api } from "./api.js";
+import { api, clientKey } from "./api.js";
 import {
   CODE_LENGTH,
   Guest,
@@ -21,6 +21,7 @@ import {
   isValidCode,
   normaliseCode,
 } from "./p2p.js";
+import { MatchSearch, formatWait } from "./matchmaking.js";
 import { qrSvg } from "./qr.js";
 import { getSettings, saveSettings } from "./settings.js";
 import { closeModal, hydrateIcons, openModal } from "./ui.js";
@@ -32,6 +33,14 @@ const PING_MS = 500;
 const GUEST_SILENT_MS = 4000; // the host drops a guest it has not heard from
 const STALE_MS = 2000; // a guest that hears nothing says the link looks stale
 const NAME_MAX = 20;
+
+// Online matches ("Find a match", js/matchmaking.js)
+const HOST_SEAT = "host"; // in a match the host's own screen plays too
+const MATCH_FILL_MS = 30000; // the host starts with 2 or more after this long
+const JOIN_RETRY_MS = 2000; // the host may still be registering with the broker
+const JOIN_RETRY_FOR_MS = 20000;
+const MATCH_QUESTIONS = 10; // lineorder_runs.question_count default
+const MATCH_SETTINGS = { questions: MATCH_QUESTIONS, seconds: ANSWER_MS / 1000 };
 
 // Host
 const HOST_CODE_KEY = "mrtnav.partyCode"; // local: the code survives a reload
@@ -184,6 +193,9 @@ const lastHeard = new Map();
 function newGame(code, seats = []) {
   return {
     code,
+    online: false, // an online match: the code is the match's, not ours
+    size: 0, // players wanted, for a match
+    startedAt: 0, // when the match began waiting for players
     runId: null,
     phase: "lobby", // lobby | question | reveal | final
     question: null,
@@ -209,7 +221,7 @@ function loadGame() {
   try {
     const saved = JSON.parse(session.get(HOST_STATE_KEY) ?? "null");
     if (!saved || !isValidCode(saved.code)) return null;
-    saved.seats = (saved.seats ?? []).map((s) => ({ ...s, online: false, relay: false }));
+    saved.seats = (saved.seats ?? []).map((s) => ({ ...s, online: s.seat === HOST_SEAT, relay: false }));
     return saved;
   } catch {
     return null;
@@ -220,17 +232,29 @@ const onlineSeats = () => game.seats.filter((s) => s.online);
 const seatById = (id) => game.seats.find((s) => s.seat === id);
 const standings = () => [...game.seats].sort((a, b) => b.score - a.score || a.order - b.order);
 
-export async function startHosting({ resume = false } = {}) {
+// `match` ({ code, size, name }) hosts an online match under exactly that
+// code. The player's own stored party code is left alone.
+export async function startHosting({ resume = false, match = null } = {}) {
   if (hosting) return;
+  cancelSearch();
+  matchJoin = null;
   stopGuest();
   hosting = true;
 
   const saved = resume ? loadGame() : null;
   const stored = local.get(HOST_CODE_KEY);
-  const code = saved?.code ?? (isValidCode(stored) ? stored : generateCode());
-  local.set(HOST_CODE_KEY, code);
+  const code = match?.code ?? saved?.code ?? (isValidCode(stored) ? stored : generateCode());
+  if (!match && !saved?.online) local.set(HOST_CODE_KEY, code);
   game = saved ?? newGame(code, game?.seats ?? []);
   game.code = code;
+  if (match) {
+    game.online = true;
+    game.size = match.size;
+    game.startedAt = Date.now();
+    game.seats = [{ seat: HOST_SEAT, name: cleanName(match.name, "Player"), score: 0, right: 0, order: 1, online: true }];
+    game.joined = 1;
+    matchInfo = { players: match.players, settings: match.settings, size: match.size };
+  }
   saveGame();
 
   enterPartyView("host");
@@ -249,13 +273,13 @@ async function openHost(code) {
   host?.close();
   peerSeat.clear();
   lastHeard.clear();
-  for (const s of game.seats) s.online = false;
+  for (const s of game.seats) s.online = s.seat === HOST_SEAT;
 
   const hc = new Host({ maxGuests: MAX_PLAYERS });
   host = hc;
   hc.addEventListener("status", ({ detail }) => {
     if (hc !== host) return;
-    if (detail.taken && !retriedTaken) {
+    if (detail.taken && !retriedTaken && !game.online) {
       // Another tab, or the broker still holding this code from a reload.
       retriedTaken = true;
       newCode();
@@ -299,10 +323,12 @@ function endParty() {
   hosting = false;
   clearInterval(tickTimer);
   clearInterval(checkTimer);
+  const wasMatch = Boolean(game?.online);
   game = null;
   saveGame();
-  // The code is spent: a later party gets a fresh one.
-  local.set(HOST_CODE_KEY, null);
+  // The code is spent: a later party gets a fresh one. A match's code was
+  // never the player's own.
+  if (!wasMatch) local.set(HOST_CODE_KEY, null);
   peerSeat.clear();
   lastHeard.clear();
   keepAwake(false);
@@ -388,6 +414,11 @@ function onGuestMessage(message, from) {
   }
 }
 
+function hostAnswer(choice) {
+  if (!game?.online) return;
+  onAnswer(HOST_SEAT, { qid: game.question?.id, choice });
+}
+
 function onAnswer(seatId, message) {
   if (!seatId || game.phase !== "question" || busy) return;
   if (str(message.qid, 64) !== game.question?.id) return;
@@ -414,7 +445,21 @@ function hostChecks() {
   for (const [peer, at] of lastHeard) if (now - at > GUEST_SILENT_MS) host?.kick(peer);
   // After a failed step the host retries by hand, not four times a second.
   if (game.phase === "question" && !busy && !hostError && now >= game.deadline) reveal();
+  matchChecks(now);
   updateCountdowns();
+}
+
+// An online match starts by itself: when everyone is here, or after 30 s with
+// at least two. With nobody else after 30 s it stops and offers another search.
+function matchChecks(now) {
+  if (!game.online || game.phase !== "lobby" || game.runId || busy || hostError) return;
+  const here = onlineSeats().length;
+  if (here >= game.size) return startGame();
+  if (now - game.startedAt < MATCH_FILL_MS) return;
+  if (here >= 2) return startGame();
+  endParty();
+  searchMessage("Nobody joined in time. Search again?");
+  openParty();
 }
 
 /* ---- the run ---- */
@@ -633,7 +678,7 @@ function playerList({ scores, answered }) {
   return h("ol", { class: "players" }, rows);
 }
 
-function optionGrid(q, { reveal, picks }) {
+function optionGrid(q, { reveal, picks, answerable = false }) {
   const counts = q.options.map(() => 0);
   if (picks) for (const choice of Object.values(picks)) counts[choice] += 1;
   return h(
@@ -641,10 +686,11 @@ function optionGrid(q, { reveal, picks }) {
     { class: "options", role: "group" },
     q.options.map((option, i) => {
       const right = reveal && i === reveal.answer;
-      const cls = ["option", right ? "right" : "", reveal && !right ? "dim" : ""].filter(Boolean).join(" ");
+      const mine = answerable && !reveal && game.picks[HOST_SEAT] === i;
+      const cls = ["option", mine ? "picked" : "", right ? "right" : "", reveal && !right ? "dim" : ""].filter(Boolean).join(" ");
       return h(
         "button",
-        { type: "button", class: cls, disabled: true },
+        { type: "button", class: cls, disabled: !answerable || HOST_SEAT in game.picks, onclick: answerable ? () => hostAnswer(i) : null },
         h("span", { class: "key", "aria-hidden": "true", text: String(i + 1) }),
         h("span", { class: "label", text: option }),
         reveal ? h("span", { class: "count", text: counts[i] === 1 ? "1 pick" : `${counts[i]} picks` }) : null,
@@ -671,7 +717,20 @@ function hostView() {
   const g = game;
   const parts = [];
 
-  if (g.phase === "lobby") {
+  if (g.phase === "lobby" && g.online) {
+    const here = onlineSeats().length;
+    parts.push(
+      h("span", { class: "chip tiny", text: "Online match" }),
+      h("h3", { class: "party-title", text: "Match found" }),
+      h("p", { class: "party-lead", text: `${here} of ${g.size} players here. You are the host.` }),
+      optionsLine(matchInfo?.settings ?? MATCH_SETTINGS),
+      playerList({ scores: false }),
+      actions(
+        button("Start now", "next", startGame, { primary: true, disabled: here < 2 }),
+        button("Leave match", "close", endParty)
+      )
+    );
+  } else if (g.phase === "lobby") {
     parts.push(
       h("h3", { class: "party-title", text: "Join the party" }),
       h("p", { class: "party-lead", text: "Scan the code with a phone, or open the link and enter the code." }),
@@ -685,6 +744,8 @@ function hostView() {
         button("End party", "close", endParty)
       )
     );
+  } else if (g.online) {
+    parts.push(h("p", { class: "party-joinbar" }, "Online match"));
   } else {
     parts.push(
       h("p", { class: "party-joinbar" }, "Join at ", h("strong", { text: joinLink(g.code).replace(/^https?:\/\//, "").replace(/\?id=.*/, "") }), " with code ", h("strong", { text: g.code }))
@@ -703,7 +764,7 @@ function hostView() {
         g.phase === "question" ? h("span", { class: "countdown", "data-countdown": "host" }) : null
       ),
       h("h3", { class: "prompt", text: q.prompt }),
-      optionGrid(q, { reveal: g.reveal, picks: g.phase === "reveal" ? g.picks : null })
+      optionGrid(q, { reveal: g.reveal, picks: g.phase === "reveal" ? g.picks : null, answerable: g.online && g.phase === "question" && !busy })
     );
     if (g.phase === "question") {
       parts.push(
@@ -852,6 +913,11 @@ let prefetchTimer = null;
 let pingTimer = null;
 let staleTimer = null;
 let dropRetries = 0;
+// Online match, as a guest: { code, name, startedAt, failed }. Null otherwise.
+let matchJoin = null;
+let joinRetryTimer = null;
+// What the "Match found" screen shows: { players, settings, size }.
+let matchInfo = null;
 
 // What the guest screen shows.
 const view = {
@@ -922,13 +988,16 @@ async function attempt(nextMode) {
     onHostMessage(message);
   });
 
-  const metadata = { seat: seatId(), name: cleanName(local.get(NAME_KEY) ?? getSettings().name ?? "", "") };
+  const metadata = {
+    seat: seatId(),
+    name: cleanName(matchJoin ? matchJoin.name : (local.get(NAME_KEY) ?? getSettings().name ?? ""), ""),
+  };
   try {
     await g.connect(code, metadata, {
       iceServers,
       timeoutMs: mode === "relay" ? RELAY_TIMEOUT_MS : undefined,
     });
-    local.set(LAST_KEY, code);
+    if (!matchJoin) local.set(LAST_KEY, code);
   } catch {
     if (g !== guest) return;
     renderGuestStatus({ status: "error", message: LOAD_FAILED });
@@ -942,6 +1011,20 @@ function onStatus(detail) {
     prefetchTimer = setTimeout(() => {
       if (mode === "direct" && guest?.status === "connecting") prefetch = getRelayIceServers();
     }, PREFETCH_AFTER_MS);
+  }
+
+  // A match's host may not have reached the broker yet: ask again shortly.
+  if (detail.status === "error" && detail.type === "peer-unavailable" && matchJoin && !matchJoin.failed) {
+    if (Date.now() - matchJoin.startedAt < JOIN_RETRY_FOR_MS) {
+      const at = code;
+      clearTimeout(joinRetryTimer);
+      joinRetryTimer = setTimeout(() => {
+        if (code === at && matchJoin && !view.ended) join(at);
+      }, JOIN_RETRY_MS);
+      renderGuestStatus({ status: "connecting", waitingHost: true });
+      return;
+    }
+    matchJoin.failed = true;
   }
 
   if (detail.status === "unreachable" && mode === "direct") {
@@ -1097,6 +1180,8 @@ export function leave() {
 }
 
 function stopGuest() {
+  clearTimeout(joinRetryTimer);
+  matchJoin = null;
   const g = guest;
   guest = null;
   g?.close();
@@ -1129,6 +1214,7 @@ function sendAnswer(choice) {
 function guestStatusText(detail) {
   switch (detail.status) {
     case "connecting":
+      if (detail.waitingHost) return "Waiting for the host to be ready.";
       return detail.relay ? "Trying another route..." : "Connecting to the party.";
     case "connected":
       return Date.now() - view.receivedAt > STALE_MS ? "The connection looks stale. Waiting for the host." : "";
@@ -1171,11 +1257,21 @@ function guestView() {
   }
 
   if (status !== "connected" || !s) {
-    parts.push(h("span", { class: "card-icon" }, iconEl("users")), h("p", { class: "party-lead", text: `Code ${code}` }));
+    if (matchJoin) {
+      parts.push(
+        h("span", { class: "chip tiny", text: "Online match" }),
+        h("h3", { class: "party-title", text: "Match found" }),
+        matchPlayers(),
+        optionsLine(matchInfo?.settings ?? {})
+      );
+    } else {
+      parts.push(h("span", { class: "card-icon" }, iconEl("users")), h("p", { class: "party-lead", text: `Code ${code}` }));
+    }
     const retry = ["unreachable", "error", "dropped"].includes(status);
     parts.push(
       actions(
-        retry ? button(status === "dropped" ? "Reconnect" : "Try again", "refresh", () => join(code), { primary: true }) : null,
+        matchJoin && retry ? button("Search again", "refresh", () => searchAgain(), { primary: true }) : null,
+        !matchJoin && retry ? button(status === "dropped" ? "Reconnect" : "Try again", "refresh", () => join(code), { primary: true }) : null,
         button("Leave", "close", leave)
       )
     );
@@ -1193,6 +1289,7 @@ function guestView() {
     )
   );
 
+  if (s.phase === "lobby" && matchJoin) parts.push(h("span", { class: "chip tiny", text: "Online match" }), optionsLine(matchInfo?.settings ?? {}));
   if (s.phase === "lobby") {
     parts.push(h("h3", { class: "party-title", text: "You're in." }), h("p", { class: "party-lead", text: "Waiting for the host to start the game." }));
   }
@@ -1299,6 +1396,105 @@ function renderGuest(force = false) {
 }
 
 /* =====================================================================
+   Online matches: "Find a match" in the party window
+   ===================================================================== */
+
+let search = null;
+
+function optionsLine(settings) {
+  const parts = [];
+  if (Number.isFinite(settings?.questions)) parts.push(`${settings.questions} questions`);
+  if (Number.isFinite(settings?.seconds)) parts.push(`${settings.seconds} s each`);
+  return h("p", { class: "party-lead", text: parts.length ? `Host's options: ${parts.join(", ")}` : "" });
+}
+
+function matchPlayers() {
+  const list = (matchInfo?.players ?? []).slice(0, MAX_PLAYERS);
+  if (!list.length) return h("p", { class: "party-empty", text: "Joining the host." });
+  return h(
+    "ol",
+    { class: "players" },
+    list.map((p) =>
+      h("li", { class: "player" }, h("span", { class: "player-name", text: cleanName(p.name, "Player") }), p.host ? h("span", { class: "chip tiny", text: "host" }) : null)
+    )
+  );
+}
+
+function searchMessage(text) {
+  $("matchMsg").textContent = text || "";
+}
+
+function showSearching(on) {
+  $("matchIdle").classList.toggle("hidden", on);
+  $("matchBusy").classList.toggle("hidden", !on);
+}
+
+function cancelSearch() {
+  search?.cancel();
+  search = null;
+  showSearching(false);
+}
+
+function searchAgain() {
+  stopGuest();
+  openParty();
+}
+
+function startSearch() {
+  if (search) return;
+  searchMessage("");
+  const size = Number($("matchSize").value) || 2;
+  const name = cleanName(getSettings().name ?? "", "");
+  const s = new MatchSearch({
+    clientKey: clientKey(),
+    size,
+    code: generateCode(),
+    name,
+    settings: MATCH_SETTINGS,
+  });
+  search = s;
+  s.addEventListener("status", ({ detail }) => {
+    if (s !== search) return;
+    const others = detail.searching;
+    $("matchStatus").textContent =
+      `Searching for players… ${formatWait(detail.waitedMs)}` + (others > 0 ? `, ${others} other${others === 1 ? "" : "s"} searching` : "");
+  });
+  s.addEventListener("error", ({ detail }) => {
+    if (s !== search) return;
+    search = null;
+    showSearching(false);
+    searchMessage(detail.message);
+  });
+  s.addEventListener("matched", ({ detail }) => {
+    if (s !== search) return;
+    search = null;
+    showSearching(false);
+    closeModal("partyModal");
+    onMatched(detail, name);
+  });
+  showSearching(true);
+  $("matchStatus").textContent = "Searching for players… 0:00";
+  s.start();
+}
+
+function onMatched(m, name) {
+  if (!isValidCode(m.code)) {
+    openParty();
+    searchMessage("The match could not start. Search again.");
+    return;
+  }
+  const info = { players: m.players, settings: m.settings, size: m.size };
+  if (m.role === "host") {
+    startHosting({ match: { code: m.code, size: m.size, name, ...info } });
+    return;
+  }
+  if (hosting) endParty();
+  matchInfo = info;
+  matchJoin = { code: m.code, name, startedAt: Date.now(), failed: false };
+  join(m.code);
+}
+
+/* =====================================================================
    The party window, and wiring
    ===================================================================== */
 
@@ -1306,6 +1502,7 @@ function openParty(prefill = "") {
   const offline = navigator.onLine === false;
   $("partyOffline").classList.toggle("hidden", !offline);
   $("partyJoinMsg").textContent = "";
+  if (!search) showSearching(false);
   const last = normaliseCode(local.get(LAST_KEY));
   $("partyCodeInput").value = prefill || last || "";
   $("partyNameInput").value = local.get(NAME_KEY) ?? getSettings().name ?? "";
@@ -1322,12 +1519,20 @@ function onJoinSubmit(event) {
     return;
   }
   closeModal("partyModal");
+  matchJoin = null;
   join(typed, { name: $("partyNameInput").value });
 }
 
 export function initParty() {
   $("partyBtn").addEventListener("click", () => openParty());
+  $("matchFindBtn").addEventListener("click", startSearch);
+  $("matchCancelBtn").addEventListener("click", cancelSearch);
+  // Closing the window, however it closes, ends the search.
+  new MutationObserver(() => {
+    if ($("partyModal").classList.contains("hidden")) cancelSearch();
+  }).observe($("partyModal"), { attributes: true, attributeFilter: ["class"] });
   $("partyHostBtn").addEventListener("click", () => {
+    cancelSearch();
     closeModal("partyModal");
     startHosting();
   });
