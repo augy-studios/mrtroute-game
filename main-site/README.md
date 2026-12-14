@@ -36,7 +36,11 @@ The bots' "remove old cards" is left out: there are no old cards here.
 
 **Party mode:** the people button. One screen hosts: it shows a QR code, a
 six-character code and a join link (`/join?id=CODE`), then the questions.
-Up to eight phones join, by scanning, by the link, or by typing the code, and
+Up to eight players in all, the host included. In the lobby the host picks
+"You: Play / Just show the screen" (default Play): when playing, the host
+answers on its own screen in the `host` seat and takes one of the eight, so
+seven phones can join; "Just show the screen" is the big-screen mode for up
+to eight phones. Online matches always play. Phones join, by scanning, by the link, or by typing the code, and
 answer on their own phones within 30 seconds. The host is the only client
 that calls the game API. When everyone has answered, or the time is up, it
 answers with the party's most common pick (ties go to whoever answered

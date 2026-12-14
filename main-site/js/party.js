@@ -44,6 +44,7 @@ const MATCH_SETTINGS = { questions: MATCH_QUESTIONS, seconds: ANSWER_MS / 1000 }
 
 // Host
 const HOST_CODE_KEY = "mrtnav.partyCode"; // local: the code survives a reload
+const HOST_PLAYS_KEY = "mrtnav.partyHostPlays"; // local: "0" = just show the screen
 const HOST_STATE_KEY = "mrtnav.partyHost"; // session: the game in progress
 // Guest
 const LAST_KEY = "mrtnav.partyLastCode";
@@ -194,6 +195,7 @@ function newGame(code, seats = []) {
   return {
     code,
     online: false, // an online match: the code is the match's, not ours
+    hostPlays: true, // the host's own screen takes a seat (HOST_SEAT) and answers
     size: 0, // players wanted, for a match
     startedAt: 0, // when the match began waiting for players
     runId: null,
@@ -228,6 +230,33 @@ function loadGame() {
   }
 }
 
+const hostPref = () => local.get(HOST_PLAYS_KEY) !== "0";
+
+function hostSeatName() {
+  return cleanName(getSettings().name, "Host");
+}
+
+// Gives the host a seat while it plays, and takes it away while it only shows
+// the screen. Guests keep theirs. Online matches always play.
+function syncHostSeat() {
+  const has = seatById(HOST_SEAT);
+  if (game.hostPlays && !has) {
+    game.seats.unshift({ seat: HOST_SEAT, name: hostSeatName(), score: 0, right: 0, order: 0, online: true });
+  } else if (!game.hostPlays && has) {
+    game.seats = game.seats.filter((s) => s.seat !== HOST_SEAT);
+  }
+}
+
+function setHostPlays(on) {
+  if (!game || game.online || game.phase !== "lobby" || game.runId) return;
+  if (on && game.seats.length >= MAX_PLAYERS) return; // the cap counts the host's seat
+  game.hostPlays = on;
+  local.set(HOST_PLAYS_KEY, on ? null : "0");
+  syncHostSeat();
+  saveGame();
+  renderHost(true);
+}
+
 const onlineSeats = () => game.seats.filter((s) => s.online);
 const seatById = (id) => game.seats.find((s) => s.seat === id);
 const standings = () => [...game.seats].sort((a, b) => b.score - a.score || a.order - b.order);
@@ -247,8 +276,11 @@ export async function startHosting({ resume = false, match = null } = {}) {
   if (!match && !saved?.online) local.set(HOST_CODE_KEY, code);
   game = saved ?? newGame(code, game?.seats ?? []);
   game.code = code;
+  if (!match && !saved) game.hostPlays = hostPref();
+  if (!match) syncHostSeat();
   if (match) {
     game.online = true;
+    game.hostPlays = true;
     game.size = match.size;
     game.startedAt = Date.now();
     game.seats = [{ seat: HOST_SEAT, name: cleanName(match.name, "Player"), score: 0, right: 0, order: 1, online: true }];
@@ -415,7 +447,7 @@ function onGuestMessage(message, from) {
 }
 
 function hostAnswer(choice) {
-  if (!game?.online) return;
+  if (!game?.hostPlays) return;
   onAnswer(HOST_SEAT, { qid: game.question?.id, choice });
 }
 
@@ -713,6 +745,26 @@ function button(label, icon, onclick, { primary = false, disabled = false } = {}
   );
 }
 
+function hostRoleToggle() {
+  const seatsFull = game.seats.length >= MAX_PLAYERS && !game.hostPlays;
+  const opt = (label, on) =>
+    h("button", {
+      type: "button",
+      class: `mode-btn${game.hostPlays === on ? " active" : ""}`,
+      "aria-pressed": String(game.hostPlays === on),
+      disabled: on && seatsFull,
+      onclick: () => setHostPlays(on),
+      text: label,
+    });
+  return h(
+    "div",
+    { class: "host-role" },
+    h("p", { class: "modal-section-label", text: "You" }),
+    h("div", { class: "mode-toggle", id: "hostRoleToggle" }, opt("Play", true), opt("Just show the screen", false)),
+    h("p", { class: "mode-note", text: game.hostPlays ? `You answer on this screen too. Up to ${MAX_PLAYERS - 1} guests can join.` : `This screen only shows the game. Up to ${MAX_PLAYERS} guests can join.` })
+  );
+}
+
 function hostView() {
   const g = game;
   const parts = [];
@@ -737,6 +789,7 @@ function hostView() {
       h("div", { class: "party-qr", "aria-hidden": "true" }),
       h("p", { class: "party-code", "aria-label": `Code ${spaced(g.code)}`, text: g.code }),
       h("p", { class: "party-link", text: joinLink(g.code).replace(/^https?:\/\//, "") }),
+      hostRoleToggle(),
       playerList({ scores: false }),
       actions(
         button("Start the game", "next", startGame, { primary: true, disabled: !onlineSeats().length }),
@@ -764,7 +817,7 @@ function hostView() {
         g.phase === "question" ? h("span", { class: "countdown", "data-countdown": "host" }) : null
       ),
       h("h3", { class: "prompt", text: q.prompt }),
-      optionGrid(q, { reveal: g.reveal, picks: g.phase === "reveal" ? g.picks : null, answerable: g.online && g.phase === "question" && !busy })
+      optionGrid(q, { reveal: g.reveal, picks: g.phase === "reveal" ? g.picks : null, answerable: g.hostPlays && g.phase === "question" && !busy })
     );
     if (g.phase === "question") {
       parts.push(
