@@ -360,6 +360,7 @@ async function openHost(code) {
 
   const hc = new Host({ maxGuests: MAX_PLAYERS });
   host = hc;
+  hc.vet = (id, metadata) => !guestRefused(id, metadata);
   hc.addEventListener("status", ({ detail }) => {
     if (hc !== host) return;
     if (detail.taken && (game.online || game.reopened)) {
@@ -439,10 +440,20 @@ function endParty() {
   leavePartyView();
 }
 
-function onGuestJoin({ id, metadata }) {
-  const seatId = typeof metadata?.seat === "string" && /^[A-Za-z0-9_-]{8,40}$/.test(metadata.seat) ? metadata.seat : id;
+const seatIdOf = (id, metadata) =>
+  typeof metadata?.seat === "string" && /^[A-Za-z0-9_-]{8,40}$/.test(metadata.seat) ? metadata.seat : id;
+
+// Banned by peer id, seat id or hidden id. Checked on the hello, before the
+// link is seated or displaces anybody.
+function guestRefused(id, metadata) {
   const hid = validPlayerId(metadata?.hid);
-  if (bannedPeers.has(id) || game.banned?.includes(seatId) || (hid && bannedIds.has(hid))) {
+  return bannedPeers.has(id) || Boolean(game?.banned?.includes(seatIdOf(id, metadata))) || Boolean(hid && bannedIds.has(hid));
+}
+
+function onGuestJoin({ id, metadata }) {
+  const seatId = seatIdOf(id, metadata);
+  const hid = validPlayerId(metadata?.hid);
+  if (guestRefused(id, metadata)) {
     host.send({ type: "kicked" }, id);
     setTimeout(() => host?.kick(id), 200);
     return;
@@ -1183,11 +1194,11 @@ async function attempt(nextMode) {
 
   const metadata = {
     seat: seatId(),
-    hid: getPlayerId(),
     name: cleanName(matchJoin ? matchJoin.name : (local.get(NAME_KEY) ?? getSettings().name ?? ""), ""),
   };
   try {
     await g.connect(code, metadata, {
+      hid: getPlayerId(),
       iceServers,
       timeoutMs: mode === "relay" ? RELAY_TIMEOUT_MS : undefined,
     });

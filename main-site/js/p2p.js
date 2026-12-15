@@ -11,8 +11,9 @@ const CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXYZ23456789";
 export const CODE_LENGTH = 6;
 // 2: the join carries a hidden player id, so a removed player stays removed
 // after a reload.
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 const CONNECT_TIMEOUT_MS = 15000;
+const HELLO_TIMEOUT_MS = 10000;
 
 // STUN only. Supplying `config` replaces PeerJS's default, which includes a
 // public relay. Relay servers only ever arrive at runtime from /api/turn.
@@ -197,10 +198,14 @@ class Connection extends EventTarget {
     });
     link.on("data", (message) => {
       if (!message || typeof message !== "object" || typeof message.type !== "string") return;
-      this.dispatchEvent(new CustomEvent("message", { detail: { message, from: link.peer } }));
+      this.onLinkData(link, message);
     });
     link.on("close", finish);
     link.on("error", finish);
+  }
+
+  onLinkData(link, message) {
+    this.dispatchEvent(new CustomEvent("message", { detail: { message, from: link.peer } }));
   }
 
   // The broker socket can drop while channels stay up. Re-register under the
@@ -237,7 +242,12 @@ export class Host extends Connection {
   constructor({ maxGuests = 1 } = {}) {
     super();
     this.maxGuests = maxGuests;
-    this.links = new Map(); // guest peer id -> open link
+    this.links = new Map(); // guest peer id -> seated link
+    // Open links that have not sent their hello yet: not seated, not listed,
+    // and nobody is displaced for them. link -> drop timer.
+    this.pending = new Map();
+    // Set by the owner: (peerId, metadata incl. the hello's hid) -> false to refuse.
+    this.vet = null;
   }
 
   async start(code) {
@@ -250,22 +260,8 @@ export class Host extends Connection {
 
     this.peer.on("open", () => this.refreshStatus());
     this.peer.on("connection", (link) => {
-      const seat = seatOf(link);
-      if (this.maxGuests === 1) {
-        // The newcomer replaces the incumbent.
-        for (const old of [...this.links.values()]) this.drop(old);
-      } else {
-        // The same seat coming back replaces its own old link, which may
-        // not have noticed it is dead yet.
-        for (const old of [...this.links.values()]) if (seat && seatOf(old) === seat) this.drop(old);
-        if (this.links.size >= this.maxGuests) {
-          link.on("open", () => {
-            link.send({ type: "full" });
-            link.close({ flush: true });
-          });
-          return;
-        }
-      }
+      // Seating waits for the hello (see admit): until it is vetted, the new
+      // link displaces nobody.
       this.bindLink(link);
     });
     this.peer.on("error", (error) => {
@@ -283,18 +279,75 @@ export class Host extends Connection {
   }
 
   onLinkOpen(link) {
-    // A third guest can arrive while two are still negotiating.
-    if (this.maxGuests > 1 && this.links.size >= this.maxGuests) {
-      link.send({ type: "full" });
-      link.close({ flush: true });
+    const timer = setTimeout(() => {
+      this.pending.delete(link);
+      try {
+        link.close();
+      } catch {
+        // Already closed.
+      }
+    }, HELLO_TIMEOUT_MS);
+    this.pending.set(link, timer);
+  }
+
+  onLinkData(link, message) {
+    if (!this.pending.has(link)) {
+      if (this.links.get(link.peer) === link) super.onLinkData(link, message);
       return;
     }
+    // Nothing but a hello counts from a link that is not seated yet.
+    if (message.type !== "hello") return;
+    clearTimeout(this.pending.get(link));
+    this.pending.delete(link);
+    this.admit(link, message);
+  }
+
+  // The hello is in: vet it, then seat the link.
+  admit(link, hello) {
+    const metadata = { ...link.metadata, hid: hello.hid };
+    const refuse = (type) => {
+      try {
+        link.send({ type });
+      } catch {
+        // Already closing.
+      }
+      link.close({ flush: true });
+    };
+    if (this.vet && !this.vet(link.peer, metadata)) return refuse("kicked");
+    const seat = seatOf(link);
+    if (this.maxGuests === 1) {
+      // The newcomer replaces the incumbent.
+      for (const old of [...this.links.values()]) this.drop(old);
+    } else {
+      // The same seat coming back replaces its own old link, which may
+      // not have noticed it is dead yet.
+      for (const old of [...this.links.values()]) if (seat && seatOf(old) === seat) this.drop(old);
+      if (this.links.size >= this.maxGuests) return refuse("full");
+    }
     this.links.set(link.peer, link);
-    this.dispatchEvent(new CustomEvent("join", { detail: { id: link.peer, metadata: link.metadata } }));
+    this.dispatchEvent(new CustomEvent("join", { detail: { id: link.peer, metadata } }));
     this.refreshStatus();
+    super.onLinkData(link, hello);
+  }
+
+  clearPending() {
+    for (const [link, timer] of [...this.pending]) {
+      clearTimeout(timer);
+      this.pending.delete(link);
+      try {
+        link.close();
+      } catch {
+        // Already closed.
+      }
+    }
   }
 
   onLinkClosed(link) {
+    const timer = this.pending.get(link);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.pending.delete(link);
+    }
     // Links this end dropped, and links that never opened, are not in the map.
     if (this.links.get(link.peer) !== link) return;
     this.links.delete(link.peer);
@@ -338,6 +391,7 @@ export class Host extends Connection {
   }
 
   close() {
+    this.clearPending();
     for (const link of [...this.links.values()]) {
       this.links.delete(link.peer);
       link.close({ flush: true });
@@ -356,7 +410,8 @@ export class Guest extends Connection {
     this.timer = null;
   }
 
-  async connect(code, metadata, { iceServers, timeoutMs = CONNECT_TIMEOUT_MS } = {}) {
+  async connect(code, metadata, { iceServers, timeoutMs = CONNECT_TIMEOUT_MS, hid } = {}) {
+    this.hid = hid;
     const Peer = await loadPeerJs();
     this.setStatus("connecting");
 
@@ -386,7 +441,7 @@ export class Guest extends Connection {
     if (link !== this.link) return;
     clearTimeout(this.timer);
     this.setStatus("connected");
-    this.send({ type: "hello", v: PROTOCOL_VERSION });
+    this.send({ type: "hello", v: PROTOCOL_VERSION, ...(this.hid ? { hid: this.hid } : {}) });
   }
 
   onLinkClosed(link, everOpened) {

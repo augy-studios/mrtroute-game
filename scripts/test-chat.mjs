@@ -66,3 +66,68 @@ const again = makeIdBans(kv);
 again.restore();
 assert.equal(again.has(HID), false, "new game starts clean");
 console.log("chat ok: player id and bans");
+
+// The hidden id is only in the hello, never in the connect metadata.
+import { readFileSync } from "node:fs";
+import { mock } from "node:test";
+import { Host, Guest, PROTOCOL_VERSION } from "../main-site/js/p2p.js";
+const src = (f) => readFileSync(new URL(`../main-site/js/${f}`, import.meta.url), "utf8");
+const metaBlock = src("party.js").match(/const metadata = \{[^}]*\}/)[0];
+assert.ok(!/hid|getPlayerId/.test(metaBlock), "not in the connect metadata");
+assert.match(src("party.js"), /hid: getPlayerId\(\)/, "passed to the hello instead");
+assert.ok(!src("p2p.js").match(/peer\.connect\([^)]*\)/)[0].includes("hid"));
+
+const fakeLink = (peer, metadata) => {
+  const h = {};
+  return {
+    peer, metadata, open: true, sent: [], closed: false,
+    on(ev, fn) { h[ev] = fn; },
+    emit(ev, x) { h[ev]?.(x); },
+    send(m) { this.sent.push(m); },
+    close() { this.closed = true; h.close?.(); },
+  };
+};
+{
+  const g = new Guest();
+  g.hid = HID;
+  g.link = fakeLink("host", {});
+  g.onLinkOpen(g.link);
+  assert.deepEqual(g.link.sent[0], { type: "hello", v: PROTOCOL_VERSION, hid: HID });
+
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const hn = new Host({ maxGuests: 1 });
+  const joined = [];
+  hn.addEventListener("join", ({ detail }) => joined.push(detail));
+  hn.vet = (peer, md) => md.hid !== HID;
+  const open = (link) => { hn.bindLink(link); link.emit("open"); return link; };
+
+  const old = open(fakeLink("p1", { seat: "seatAAAAAAAA" }));
+  old.emit("data", { type: "hello", v: PROTOCOL_VERSION });
+  assert.equal(hn.links.size, 1);
+  const quiet = open(fakeLink("p2", { seat: "seatBBBBBBBB" }));
+  assert.equal(hn.links.has("p2"), false, "not seated before its hello");
+  assert.equal(old.closed, false, "incumbent not displaced");
+  mock.timers.tick(9999);
+  assert.equal(quiet.closed, false);
+  mock.timers.tick(1);
+  assert.equal(quiet.closed, true, "no hello in 10 s: dropped");
+  assert.equal(old.closed, false);
+  const bad = open(fakeLink("p3", { seat: "seatCCCCCCCC" }));
+  bad.emit("data", { type: "chat", text: "x" });
+  bad.emit("data", { type: "hello", v: PROTOCOL_VERSION, hid: HID });
+  assert.deepEqual(bad.sent, [{ type: "kicked" }]);
+  assert.ok(bad.closed);
+  assert.equal(hn.links.has("p3"), false);
+  assert.equal(old.closed, false, "banned hello displaces nobody");
+  assert.equal(joined.length, 1);
+  const good = open(fakeLink("p4", { seat: "seatDDDDDDDD" }));
+  good.emit("data", { type: "hello", v: PROTOCOL_VERSION, hid: "22222222-2222-3333-4444-555555555555" });
+  assert.ok(old.closed);
+  assert.equal(joined.at(-1).metadata.hid, "22222222-2222-3333-4444-555555555555");
+  const waiting = open(fakeLink("p5", { seat: "seatEEEEEEEE" }));
+  hn.close();
+  assert.ok(waiting.closed);
+  assert.equal(hn.pending.size, 0);
+  mock.timers.reset();
+}
+console.log("chat ok: hidden id only in the hello, pending links vetted before seating");
