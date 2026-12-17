@@ -57,6 +57,7 @@ const ONLINE_MAX_AGE_MS = 15 * 60 * 1000;
 const REOPEN_RETRY_MS = 2000; // the broker may still hold the code from before the reload
 const REOPEN_RETRY_FOR_MS = 20000;
 const HOST_STATE_KEY = "mrtnav.partyHost"; // session: the game in progress
+const HOST_STATE_TTL_MS = 15 * 60 * 1000;
 // Guest
 const LAST_KEY = "mrtnav.partyLastCode";
 const RELAY_KEY = "mrtnav.partyRelayCode"; // the code that last needed the relay
@@ -255,13 +256,18 @@ function newGame(code, seats = []) {
 function saveGame() {
   if (!game) return session.set(HOST_STATE_KEY, null);
   const seats = game.seats.map(({ seat, name, score, right, order }) => ({ seat, name, score, right, order }));
-  session.set(HOST_STATE_KEY, JSON.stringify({ ...game, seats }));
+  session.set(HOST_STATE_KEY, JSON.stringify({ ...game, seats, at: Date.now() }));
 }
 
 function loadGame() {
   try {
     const saved = JSON.parse(session.get(HOST_STATE_KEY) ?? "null");
     if (!saved || !isValidCode(saved.code)) return null;
+    // Older than 15 minutes (or no stamp): not reopened.
+    if (!(Date.now() - Number(saved.at) <= HOST_STATE_TTL_MS)) {
+      session.set(HOST_STATE_KEY, null);
+      return null;
+    }
     saved.seats = (saved.seats ?? []).map((s) => ({ ...s, online: s.seat === HOST_SEAT, relay: false }));
     return saved;
   } catch {
@@ -318,6 +324,7 @@ export async function startHosting({ resume = false, match = null, reopen = null
   // here on an ordinary party that the host starts by hand.
   const reopened = Boolean(reopen || saved?.online || saved?.reopened);
   keepCode = Boolean(saved || reopen);
+  resumedPlain = Boolean(saved) && !reopened;
   const stored = local.get(HOST_CODE_KEY);
   const code = match?.code ?? saved?.code ?? reopen?.code ?? (isValidCode(stored) ? stored : generateCode());
   if (!match && !reopened) local.set(HOST_CODE_KEY, code);
@@ -358,6 +365,7 @@ export async function startHosting({ resume = false, match = null, reopen = null
 
 // A resumed room keeps its code, whatever the broker says for a while.
 let keepCode = false;
+let resumedPlain = false; // an ordinary party reopened after a reload
 
 async function openHost(code) {
   host?.close();
@@ -410,6 +418,7 @@ async function openHost(code) {
 
 async function newCode() {
   keepCode = false;
+  resumedPlain = false;
   bannedIds.clear();
   local.set(HOST_CODE_KEY, null);
   const code = generateCode();
@@ -422,7 +431,12 @@ async function newCode() {
 
 // The page is unloading: guests rejoin the same code once it is back.
 export function announceHostReload() {
-  if (hosting) host?.send({ type: "host-reload" });
+  if (!hosting) return;
+  host?.send({ type: "host-reload" });
+  // Worth reopening with a guest or a game; an empty lobby is not.
+  const worth = game.seats.some((s) => s.seat !== HOST_SEAT) || game.phase !== "lobby" || game.online || game.reopened;
+  if (worth) saveGame();
+  else session.set(HOST_STATE_KEY, null);
 }
 
 function endParty() {
@@ -949,6 +963,7 @@ function hostView() {
     parts.push(
       h("h3", { class: "party-title", text: "Join the party" }),
       g.reopened ? h("p", { class: "mode-note", role: "status", text: `Reopened your online match: players can rejoin with code ${g.code}.` }) : null,
+      !g.reopened && resumedPlain ? h("p", { class: "mode-note", role: "status", text: `Reopened your game. Players can rejoin with code ${g.code}.` }) : null,
       h("p", { class: "party-lead", text: "Scan the code with a phone, or open the link and enter the code." }),
       h("div", { class: "party-qr", "aria-hidden": "true" }),
       h("p", { class: "party-code", "aria-label": `Code ${spaced(g.code)}`, text: g.code }),
