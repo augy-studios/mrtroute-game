@@ -120,9 +120,14 @@ const fakeLink = (peer, metadata) => {
   assert.equal(hn.links.has("p3"), false);
   assert.equal(old.closed, false, "banned hello displaces nobody");
   assert.equal(joined.length, 1);
-  const good = open(fakeLink("p4", { seat: "seatDDDDDDDD" }));
+  const stranger = open(fakeLink("p4", { seat: "seatDDDDDDDD" }));
+  stranger.emit("data", { type: "hello", v: PROTOCOL_VERSION });
+  assert.deepEqual(stranger.sent, [{ type: "full" }], "a stranger does not take the seat");
+  assert.ok(stranger.closed);
+  assert.equal(old.closed, false);
+  const good = open(fakeLink("p6", { seat: "seatAAAAAAAA" }));
   good.emit("data", { type: "hello", v: PROTOCOL_VERSION, hid: "22222222-2222-3333-4444-555555555555" });
-  assert.ok(old.closed);
+  assert.ok(old.closed, "the same seat replaces its own old link");
   assert.equal(joined.at(-1).metadata.hid, "22222222-2222-3333-4444-555555555555");
   const waiting = open(fakeLink("p5", { seat: "seatEEEEEEEE" }));
   hn.close();

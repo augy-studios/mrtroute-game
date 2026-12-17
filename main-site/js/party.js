@@ -36,6 +36,9 @@ const SNAPSHOT_MS = 50; // 20 a second, which doubles as the heartbeat
 const PING_MS = 500;
 const GUEST_SILENT_MS = 4000; // the host drops a guest it has not heard from
 const STALE_MS = 2000; // a guest that hears nothing says the link looks stale
+const HOST_GONE_MS = 6000; // ...and after this long it treats the host as gone
+const REJOIN_MS = 120000; // a guest keeps rejoining a lost host this long
+const REJOIN_DELAYS = [1500, 3000, 5000]; // the last one repeats
 const NAME_MAX = 20;
 
 // Online matches ("Find a match", js/matchmaking.js)
@@ -314,6 +317,7 @@ export async function startHosting({ resume = false, match = null, reopen = null
   // A reload during an online match: the same code, the same seats, but from
   // here on an ordinary party that the host starts by hand.
   const reopened = Boolean(reopen || saved?.online || saved?.reopened);
+  keepCode = Boolean(saved || reopen);
   const stored = local.get(HOST_CODE_KEY);
   const code = match?.code ?? saved?.code ?? reopen?.code ?? (isValidCode(stored) ? stored : generateCode());
   if (!match && !reopened) local.set(HOST_CODE_KEY, code);
@@ -352,6 +356,9 @@ export async function startHosting({ resume = false, match = null, reopen = null
   await openHost(code);
 }
 
+// A resumed room keeps its code, whatever the broker says for a while.
+let keepCode = false;
+
 async function openHost(code) {
   host?.close();
   peerSeat.clear();
@@ -363,7 +370,7 @@ async function openHost(code) {
   hc.vet = (id, metadata) => !guestRefused(id, metadata);
   hc.addEventListener("status", ({ detail }) => {
     if (hc !== host) return;
-    if (detail.taken && (game.online || game.reopened)) {
+    if (detail.taken && (game.online || game.reopened || keepCode)) {
       // A match's code is never swapped. After a reload the broker may still
       // hold it for a few seconds: ask again.
       reopenFor ||= Date.now();
@@ -374,7 +381,7 @@ async function openHost(code) {
         return;
       }
     }
-    if (detail.taken && !retriedTaken && !game.online && !game.reopened) {
+    if (detail.taken && !retriedTaken && !game.online && !game.reopened && !keepCode) {
       // Another tab, or the broker still holding this code from a reload.
       retriedTaken = true;
       newCode();
@@ -402,6 +409,7 @@ async function openHost(code) {
 }
 
 async function newCode() {
+  keepCode = false;
   bannedIds.clear();
   local.set(HOST_CODE_KEY, null);
   const code = generateCode();
@@ -410,6 +418,11 @@ async function newCode() {
   saveGame();
   renderHost(true);
   await openHost(code);
+}
+
+// The page is unloading: guests rejoin the same code once it is back.
+export function announceHostReload() {
+  if (hosting) host?.send({ type: "host-reload" });
 }
 
 function endParty() {
@@ -1117,6 +1130,8 @@ let prefetchTimer = null;
 let pingTimer = null;
 let staleTimer = null;
 let dropRetries = 0;
+let rejoinUntil = 0; // Date.now() deadline while rejoining a lost host
+let rejoinTimer = null;
 // Online match, as a guest: { code, name, startedAt, failed }. Null otherwise.
 let matchJoin = null;
 let joinRetryTimer = null;
@@ -1143,7 +1158,13 @@ function seatId() {
   return seat;
 }
 
-export async function join(input, { forceRelay = false, name } = {}) {
+export async function join(input, { forceRelay = false, name, auto = false } = {}) {
+  // A rejoin by the timer keeps its window; anything else starts fresh.
+  if (!auto) {
+    dropRetries = 0;
+    rejoinUntil = 0;
+    clearTimeout(rejoinTimer);
+  }
   code = normaliseCode(input);
   if (!isValidCode(code)) {
     renderGuestStatus({ status: "error", message: `A code is ${CODE_LENGTH} characters.` });
@@ -1242,9 +1263,20 @@ function onStatus(detail) {
     return;
   }
 
+  // While rejoining a lost host, "nobody on that code" means it has not
+  // registered again yet, and a path that fails is worth another go.
+  if (
+    rejoining() &&
+    !view.ended &&
+    (detail.status === "unreachable" || (detail.status === "error" && detail.type === "peer-unavailable"))
+  ) {
+    renderGuestStatus({ status: "dropped" });
+    scheduleRejoin();
+    return;
+  }
+
   if (detail.status === "connected") {
     clearTimeout(prefetchTimer);
-    dropRetries = 0;
     session.set(RELAY_KEY, mode === "relay" ? code : null);
     view.receivedAt = Date.now();
     startPinging();
@@ -1267,20 +1299,50 @@ function onStatus(detail) {
   renderGuestStatus({ ...detail, relay: mode === "relay" });
 }
 
-// A host that reloaded, or a blip: try the same code again, a few times.
+const rejoining = () => rejoinUntil > 0 && Date.now() < rejoinUntil;
+
+// A host that reloaded, or a blip: try the same code again with a growing
+// wait, for a couple of minutes.
 function scheduleRejoin() {
-  if (dropRetries >= 3 || document.visibilityState !== "visible") return;
+  if (view.ended) return;
+  rejoinUntil ||= Date.now() + REJOIN_MS;
+  if (!rejoining()) {
+    // Given up: the status line says so and the Reconnect button stays.
+    rejoinUntil = 0;
+    renderGuestStatus({ status: "dropped" });
+    return;
+  }
+  const wait = REJOIN_DELAYS[Math.min(dropRetries, REJOIN_DELAYS.length - 1)];
   dropRetries += 1;
   const at = code;
-  setTimeout(() => {
-    if (code === at && guest?.status === "dropped" && !view.ended) join(code);
-  }, 1500 * dropRetries);
+  clearTimeout(rejoinTimer);
+  rejoinTimer = setTimeout(() => {
+    if (code === at && !view.ended && guest?.status !== "connected" && guest?.status !== "connecting") {
+      join(at, { auto: true });
+    }
+  }, wait);
+}
+
+// The host is gone or reloading: hang up the dead link and rejoin.
+function hostGone() {
+  if (view.ended || !guest) return;
+  const g = guest;
+  guest = null;
+  g.close();
+  stopPinging();
+  keepAwake(false);
+  renderGuestStatus({ status: "dropped" });
+  scheduleRejoin();
 }
 
 function startPinging() {
   stopPinging();
   pingTimer = setInterval(() => guest?.send({ type: "ping" }), PING_MS);
   staleTimer = setInterval(() => {
+    if (Date.now() - view.receivedAt > HOST_GONE_MS) {
+      hostGone();
+      return;
+    }
     renderGuestStatus(view.status);
     updateCountdowns();
   }, 250);
@@ -1354,6 +1416,8 @@ function onHostMessage(message) {
       if (view.pending && (state.question?.id !== view.pending.qid || state.you?.choice != null || state.phase !== "question")) {
         view.pending = null;
       }
+      dropRetries = 0;
+      rejoinUntil = 0;
       view.state = state;
       chatSetSelf(state.me || null);
       renderGuest();
@@ -1372,7 +1436,10 @@ function onHostMessage(message) {
       finishGuest("This party is full: it already has eight players.");
       break;
     case "end":
-      finishGuest("The host ended the party.");
+      finishGuest("The host left the game.");
+      break;
+    case "host-reload":
+      hostGone();
       break;
     case "reload":
       finishGuest("The host is on a newer version of the game. Reload this page to join.", { reload: true });
@@ -1384,6 +1451,8 @@ function onHostMessage(message) {
 
 function finishGuest(text, { reload = false } = {}) {
   view.ended = { text, reload };
+  clearTimeout(rejoinTimer);
+  rejoinUntil = 0;
   session.set(GUEST_SESSION_KEY, null);
   session.set(RELAY_KEY, null);
   local.set(LAST_KEY, null);
@@ -1405,6 +1474,9 @@ export function leave() {
 
 function stopGuest() {
   clearTimeout(joinRetryTimer);
+  clearTimeout(rejoinTimer);
+  rejoinUntil = 0;
+  dropRetries = 0;
   matchJoin = null;
   const g = guest;
   guest = null;
@@ -1441,11 +1513,12 @@ function guestStatusText(detail) {
   switch (detail.status) {
     case "connecting":
       if (detail.waitingHost) return "Waiting for the host to be ready.";
+      if (rejoining()) return "Host disconnected. Reconnecting.";
       return detail.relay ? "Trying another route..." : "Connecting to the party.";
     case "connected":
       return Date.now() - view.receivedAt > STALE_MS ? "The connection looks stale. Waiting for the host." : "";
     case "dropped":
-      return dropRetries && dropRetries <= 3 ? "Lost the connection to the host. Reconnecting." : "Lost the connection to the host.";
+      return rejoining() ? "Host disconnected. Reconnecting." : "Lost the connection to the host.";
     case "unreachable":
       return UNREACHABLE;
     case "error":
@@ -1778,11 +1851,10 @@ export function initParty() {
     if (document.visibilityState !== "visible") return;
     if (wakeWanted) keepAwake(true);
     // Back from the background with a channel that died meanwhile.
-    if (guest?.status === "dropped" && code) {
-      dropRetries = 0;
-      join(code);
-    }
+    if (code && !view.ended && (guest?.status === "dropped" || (rejoining() && !guest))) join(code);
   });
+
+  window.addEventListener("pagehide", announceHostReload);
 
   // A host or guest reload comes back to the same party.
   const params = new URLSearchParams(location.search);

@@ -232,6 +232,17 @@ class Connection extends EventTarget {
   }
 }
 
+/* ---- seats ---- */
+
+// Whether a newcomer asking for `seat` may be seated, given the seats of the
+// links already held (null for a link with none). The same seat is a
+// reconnect and replaces its own old link; anybody else is `full` once the
+// seats are taken, and never disturbs a seated guest.
+export function seatDecision({ maxGuests, heldSeats, seat }) {
+  const others = heldSeats.filter((s) => !(seat && s === seat)).length;
+  return others >= maxGuests ? "full" : "seat";
+}
+
 /* ---- host ---- */
 
 // The seat a guest asked for in its connect metadata, so a guest that
@@ -315,15 +326,11 @@ export class Host extends Connection {
     };
     if (this.vet && !this.vet(link.peer, metadata)) return refuse("kicked");
     const seat = seatOf(link);
-    if (this.maxGuests === 1) {
-      // The newcomer replaces the incumbent.
-      for (const old of [...this.links.values()]) this.drop(old);
-    } else {
-      // The same seat coming back replaces its own old link, which may
-      // not have noticed it is dead yet.
-      for (const old of [...this.links.values()]) if (seat && seatOf(old) === seat) this.drop(old);
-      if (this.links.size >= this.maxGuests) return refuse("full");
-    }
+    const heldSeats = [...this.links.values()].map(seatOf);
+    if (seatDecision({ maxGuests: this.maxGuests, heldSeats, seat }) === "full") return refuse("full");
+    // The same seat coming back replaces its own old link, which may not
+    // have noticed it is dead yet.
+    if (seat) for (const old of [...this.links.values()]) if (seatOf(old) === seat) this.drop(old);
     this.links.set(link.peer, link);
     this.dispatchEvent(new CustomEvent("join", { detail: { id: link.peer, metadata } }));
     this.refreshStatus();
