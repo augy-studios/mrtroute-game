@@ -9,6 +9,12 @@ Telegram bot and a Discord bot. The PWA also has party mode: one screen hosts
 a run and up to eight phones join with a code and answer on their own,
 connected peer to peer.
 
+## Liquid glass
+
+The header, the dialogs and the chat are liquid glass,
+with a High and Low graphics setting in Settings. How it works and how it is
+fitted: [docs/liquid-glass-spec.md](docs/liquid-glass-spec.md).
+
 ## What runs where
 
 | Part | Runs on |

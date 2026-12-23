@@ -16,6 +16,13 @@ functions.
 | `data/` | Vendored sgraildata snapshot, and the line guide built from it. |
 | `images/` | Manifest screenshots. |
 
+**Liquid glass:** the header, the dialogs and the chat are liquid glass,
+to `docs/liquid-glass-spec.md` at the repo root: they bend the page behind them
+in Chromium, and are frosted with lit edges elsewhere. Cards are content, so
+they stay plain. `js/glass-page.js` and `css/liquid-glass.css` are copied from
+the spec unchanged; `js/glass.js` says what is glass here. Graphics Low in
+Settings brings back the frosted glass.
+
 **The game screen:** the page opens straight on a question. Four answers,
 one tap; the right answer and the one picked are marked at once, with a line
 saying why, and Next moves on. Keys 1 to 4 answer too. Ten questions make a

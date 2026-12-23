@@ -767,3 +767,31 @@ body {
 }
 .player-kick { background: none; border: 0; padding: 2px 6px; color: var(--muted); font: inherit; font-size: 0.78rem; text-decoration: underline; cursor: pointer; }
 .chat-root.hidden, .chat-panel.hidden, .chat-badge.hidden { display: none !important; }
+
+/* ---- Liquid glass, per docs/liquid-glass-spec.md. js/glass.js says what is glass. ---- */
+
+/* The page's card is content: a plain surface. */
+.card.glass {
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* The chat button keeps its brand colour. */
+.chat-fab { --lens-tint: color-mix(in srgb, var(--brand) 65%, transparent); }
+
+/* A busy page can sit behind a dialog, so its muted labels take the stronger shade. */
+.liquid-glass .modal[data-lens] { --muted: var(--muted-strong); }
+
+/* Dimming only: a blur or a fade here would leave the dialog's glass nothing to bend. */
+.liquid-glass .modal-backdrop {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: background-color 0.2s ease, visibility 0s linear 0s;
+}
+.liquid-glass .modal-backdrop.hidden {
+  opacity: 1;
+  background-color: transparent;
+  transition: background-color 0.18s ease, visibility 0s linear 0.18s;
+}

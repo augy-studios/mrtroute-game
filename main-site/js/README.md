@@ -14,6 +14,7 @@ ES modules, loaded from `app.js`. Every file here must also be listed in
 | `theme.js` | Theme system with time-based mode, from `uwuapps-theme.md`. |
 | `icons.js` | Inline SVG icons. |
 | `ui.js` | Icon hydration, modals, HTML escaping. |
+| `glass.js`, `glass-page.js` | What is liquid glass here, and the script that draws it, unchanged from `docs/liquid-glass-spec.md`. |
 | `update-bar.js` | Service worker registration and the update bar. |
 | `party.js` | Party mode: the host screen, the guest screen, the protocol between them, and the relay fallback wiring. |
 | `p2p.js` | Pairing over PeerJS, STUN first with a Cloudflare relay retry. Built to `docs/STUN-p2p-spec.md` and `docs/CFTURN-p2p-spec.md`; knows nothing about the quiz. |
